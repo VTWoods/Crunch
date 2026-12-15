@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Camera,
   Check,
@@ -38,6 +38,14 @@ function shiftDate(iso: string, deltaDays: number): string {
   return `${yr}-${mo}-${dy}`;
 }
 
+function defaultMealTypeForHour(now: Date = new Date()): MealType {
+  const hour = now.getHours();
+  if (hour >= 5 && hour < 11) return "breakfast";
+  if (hour >= 11 && hour < 16) return "lunch";
+  if (hour >= 16 && hour < 21) return "dinner";
+  return "snack";
+}
+
 export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
   selectedDate,
   onDateChange,
@@ -47,13 +55,24 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
 }) => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const userPickedMealTypeRef = useRef<boolean>(false);
 
-  const [mealType, setMealType] = useState<MealType>("lunch");
+  const [mealType, setMealType] = useState<MealType>(() => defaultMealTypeForHour());
   const [photoNote, setPhotoNote] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<AnalyzePhotoResponse | null>(null);
+
+  useEffect(() => {
+    const syncMealByTime = () => {
+      if (document.visibilityState === "visible" && !userPickedMealTypeRef.current && !estimate) {
+        setMealType(defaultMealTypeForHour());
+      }
+    };
+    document.addEventListener("visibilitychange", syncMealByTime);
+    return () => document.removeEventListener("visibilitychange", syncMealByTime);
+  }, [estimate]);
 
   // Editable draft fields (shared between AI result and manual entry)
   const [draftName, setDraftName] = useState("");
@@ -115,6 +134,8 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
       setDraftFat("");
       setPhotoNote("");
       setManualOpen(false);
+      userPickedMealTypeRef.current = false;
+      setMealType(defaultMealTypeForHour());
       await onMealsChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save meal.");
@@ -180,7 +201,10 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
               <button
                 key={m.id}
                 type="button"
-                onClick={() => setMealType(m.id)}
+                onClick={() => {
+                  userPickedMealTypeRef.current = true;
+                  setMealType(m.id);
+                }}
                 className={`rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
                   mealType === m.id
                     ? "bg-emerald-500 text-slate-950 font-semibold"
