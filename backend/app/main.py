@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -58,7 +60,7 @@ from .schemas import (
     WeightEntryResponse,
 )
 from .services.exercise_catalog import seed_initial_data
-from .services.food_vision import analyze_food_photo
+from .services.food_vision import analyze_food_photo, cleanup_expired_meal_photos
 from .services.google_health import (
     GOOGLE_HEALTH_SCOPES,
     build_auth_url,
@@ -392,6 +394,22 @@ def _build_google_health_status(db: Session, request: Request) -> GoogleHealthSt
     )
 
 
+logger = logging.getLogger("crunch")
+
+
+async def _photo_cleanup_loop() -> None:
+    """Periodically prune expired food photos every 6 hours."""
+    while True:
+        await asyncio.sleep(6 * 3600)
+        try:
+            with SessionLocal() as db:
+                removed = cleanup_expired_meal_photos(db)
+                if removed:
+                    logger.info("Cleaned up %d expired meal photo(s).", removed)
+        except Exception:
+            logger.exception("Error during scheduled meal photo cleanup.")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
@@ -405,7 +423,17 @@ async def lifespan(_app: FastAPI):
         ).first()
         if existing is None:
             generate_weekly_schedule(db, current_week)
-    yield
+        removed = cleanup_expired_meal_photos(db)
+        if removed:
+            logger.info("Startup cleanup removed %d expired meal photo(s).", removed)
+
+    cleanup_task = asyncio.create_task(_photo_cleanup_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
 
 
 app = FastAPI(

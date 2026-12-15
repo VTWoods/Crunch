@@ -380,4 +380,67 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
         settings.google_health_client_secret = orig_secret
 
 
+def test_meal_photo_cleanup_after_7_days(client: TestClient) -> None:
+    import time
+    from datetime import UTC, date, datetime, timedelta
+
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import MealLog
+    from app.services.food_vision import cleanup_expired_meal_photos
+
+    old_file = settings.uploads_dir / "meal_old_test.jpg"
+    fresh_file = settings.uploads_dir / "meal_fresh_test.jpg"
+    orphan_file = settings.uploads_dir / "meal_orphan_test.jpg"
+    for p in (old_file, fresh_file, orphan_file):
+        p.write_bytes(b"fake-jpeg")
+
+    nine_days_ago = time.time() - (9 * 86400)
+    two_days_ago = time.time() - (2 * 86400)
+    os.utime(old_file, (nine_days_ago, nine_days_ago))
+    os.utime(orphan_file, (two_days_ago, two_days_ago))
+
+    with SessionLocal() as db:
+        old_meal = MealLog(
+            meal_date=(date.today() - timedelta(days=9)).isoformat(),
+            meal_type="lunch",
+            name="Old Bowl",
+            calories=500,
+            photo_filename=old_file.name,
+            source="photo",
+            created_at=datetime.now(UTC) - timedelta(days=9),
+        )
+        fresh_meal = MealLog(
+            meal_date=date.today().isoformat(),
+            meal_type="dinner",
+            name="Fresh Salad",
+            calories=350,
+            photo_filename=fresh_file.name,
+            source="photo",
+            created_at=datetime.now(UTC),
+        )
+        db.add_all([old_meal, fresh_meal])
+        db.commit()
+        old_id = old_meal.id
+        fresh_id = fresh_meal.id
+
+        removed = cleanup_expired_meal_photos(db, retention_days=7)
+        assert removed == 2
+
+        db.expire_all()
+        assert not old_file.exists()
+        assert not orphan_file.exists()
+        assert fresh_file.exists()
+
+        # Meal history stays intact; only expired photo reference is cleared
+        old_refreshed = db.get(MealLog, old_id)
+        fresh_refreshed = db.get(MealLog, fresh_id)
+        assert old_refreshed is not None
+        assert old_refreshed.calories == 500
+        assert old_refreshed.photo_filename is None
+        assert fresh_refreshed is not None
+        assert fresh_refreshed.photo_filename == fresh_file.name
+
+
+
 

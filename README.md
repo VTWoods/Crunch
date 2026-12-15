@@ -58,6 +58,7 @@ The app runs on port `8000` (health check at `GET /api/health`). Place behind a 
 | `GEMINI_API_KEY` | *(empty)* | Google AI Studio API key for food photo analysis |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model used for food photos (e.g. `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-4-hydrogen`) |
 | `CRUNCH_DATA_DIR` | `/data` | Directory where `crunch.db` and `uploads/` are stored |
+| `CRUNCH_PHOTO_RETENTION_DAYS` | `7` | Days to retain uploaded meal photos before auto-cleanup (`0` disables; calorie logs are kept permanently) |
 | `DATABASE_URL` | `sqlite:///$CRUNCH_DATA_DIR/crunch.db` | Optional SQLAlchemy DB URL override |
 | `GOOGLE_HEALTH_CLIENT_ID` | *(empty)* | Google Cloud OAuth 2.0 Client ID for Google Health API steps & heart rate sync |
 | `GOOGLE_HEALTH_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Client Secret |

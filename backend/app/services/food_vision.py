@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import base64
 import io
+import os
+import time
 import uuid
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from fastapi import HTTPException
 from google import genai
 from PIL import Image, ImageOps
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..models import MealLog
 from ..schemas import AnalyzePhotoResponse, FoodPhotoEstimate
 
 MAX_IMAGE_EDGE = 1600
@@ -116,3 +122,78 @@ def analyze_food_photo(
         photo_filename=filename,
         photo_url=f"/uploads/{filename}",
     )
+
+
+def cleanup_expired_meal_photos(
+    db: Session,
+    uploads_dir: Path | None = None,
+    retention_days: int | None = None,
+) -> int:
+    """Delete food photos older than retention_days while keeping logged meal records intact."""
+    days = settings.photo_retention_days if retention_days is None else retention_days
+    if days <= 0:
+        return 0
+
+    target_dir = uploads_dir or settings.uploads_dir
+    if not target_dir.is_dir():
+        return 0
+
+    now_utc = datetime.now(UTC)
+    cutoff_dt = now_utc - timedelta(days=days)
+    cutoff_date_iso = (date.today() - timedelta(days=days)).isoformat()
+    cutoff_mtime = time.time() - (days * 86400)
+    orphan_cutoff_mtime = time.time() - 86400  # 24h for discarded/unlogged previews
+
+    deleted_count = 0
+    meals_with_photos = list(
+        db.scalars(select(MealLog).where(MealLog.photo_filename.is_not(None))).all()
+    )
+    referenced_active: set[str] = set()
+
+    for meal in meals_with_photos:
+        fname = meal.photo_filename
+        if not fname:
+            continue
+        created = meal.created_at
+        if created is not None and created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+
+        file_path = target_dir / fname
+        is_expired = (
+            (created is not None and created < cutoff_dt)
+            or (meal.meal_date < cutoff_date_iso)
+            or (file_path.is_file() and file_path.stat().st_mtime < cutoff_mtime)
+        )
+
+        if is_expired:
+            if file_path.is_file():
+                try:
+                    file_path.unlink()
+                    deleted_count += 1
+                except OSError:
+                    pass
+            meal.photo_filename = None
+        else:
+            referenced_active.add(fname)
+
+    # Sweep expired files or old unlogged/discarded uploads
+    for entry in target_dir.iterdir():
+        if not entry.is_file() or not entry.name.startswith("meal_"):
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+
+        if mtime < cutoff_mtime or (
+            entry.name not in referenced_active and mtime < orphan_cutoff_mtime
+        ):
+            try:
+                entry.unlink()
+                deleted_count += 1
+            except OSError:
+                pass
+
+    db.commit()
+    return deleted_count
+

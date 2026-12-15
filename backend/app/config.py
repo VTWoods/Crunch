@@ -20,6 +20,9 @@ class Settings:
 
         self.uploads_dir = self.data_dir / "uploads"
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        self.photo_retention_days = max(
+            0, int(os.getenv("CRUNCH_PHOTO_RETENTION_DAYS", "7").strip() or "7")
+        )
 
         default_db = f"sqlite:///{self.data_dir / 'crunch.db'}"
         self.database_url = os.getenv("DATABASE_URL", "").strip() or default_db
