@@ -17,7 +17,7 @@ import type {
   WeightEntry,
 } from "./types";
 
-function redirectToSsoLogin(res: Response): never {
+function redirectToSsoLogin(res: Response): boolean {
   const ssoLocation =
     res.headers.get("x-tinyauth-location") || res.headers.get("location");
   if (ssoLocation) {
@@ -28,10 +28,9 @@ function redirectToSsoLogin(res: Response): never {
     } catch {
       window.location.assign(ssoLocation);
     }
-  } else {
-    window.location.reload();
+    return true;
   }
-  throw new Error("Redirecting to sign in...");
+  return false;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -46,8 +45,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     redirect: "manual",
   });
 
-  if (res.type === "opaqueredirect" || res.status === 401) {
-    redirectToSsoLogin(res);
+  if (res.type === "opaqueredirect") {
+    if (!redirectToSsoLogin(res)) {
+      window.location.assign(window.location.href);
+    }
+    throw new Error("Redirecting to sign in...");
+  }
+
+  if (res.status === 401 && redirectToSsoLogin(res)) {
+    throw new Error("Redirecting to sign in...");
   }
 
   if (!res.ok) {
