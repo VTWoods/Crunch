@@ -56,6 +56,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ? Math.round((weekly_summary.completed_workouts / weekly_summary.total_workouts) * 100)
       : 0;
 
+  // Total calories burned so far today: prefer Google Health watch total, else elapsed BMR + workouts
+  const now = new Date();
+  const elapsedHours = Math.max(0.5, now.getHours() + now.getMinutes() / 60);
+  const elapsedBmr = Math.round(profile.targets.bmr * (elapsedHours / 24));
+  const watchTotalBurn = data.today_health?.estimated_total_calories ?? null;
+  const burnFromWatch = watchTotalBurn !== null && watchTotalBurn > 0;
+  const totalBurnedToday = burnFromWatch
+    ? watchTotalBurn
+    : elapsedBmr + today_schedule.completed_calories;
+  const projectedDailyBurn = Math.max(profile.targets.tdee, totalBurnedToday);
+
   return (
     <div className="space-y-5">
       {/* Header greeting + quick snap */}
@@ -90,10 +101,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <CalorieRing
         consumed={daily_meals.total_calories}
         target={daily_meals.calorie_target}
-        burned={Math.max(
-          today_schedule.completed_calories,
-          data.today_health?.estimated_active_calories ?? 0
-        )}
+        totalBurned={totalBurnedToday}
+        projectedDailyBurn={projectedDailyBurn}
+        burnFromWatch={burnFromWatch}
         protein={daily_meals.total_protein_g}
         proteinTarget={profile.targets.protein_g}
         carbs={daily_meals.total_carbs_g}

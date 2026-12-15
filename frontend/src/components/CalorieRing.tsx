@@ -3,7 +3,9 @@ import React from "react";
 interface CalorieRingProps {
   consumed: number;
   target: number;
-  burned: number;
+  totalBurned: number;
+  projectedDailyBurn: number;
+  burnFromWatch: boolean;
   protein: number;
   proteinTarget: number;
   carbs: number;
@@ -15,7 +17,9 @@ interface CalorieRingProps {
 export const CalorieRing: React.FC<CalorieRingProps> = ({
   consumed,
   target,
-  burned,
+  totalBurned,
+  projectedDailyBurn,
+  burnFromWatch,
   protein,
   proteinTarget,
   carbs,
@@ -28,6 +32,13 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
   const clamped = Math.min(1, ratio);
   const remaining = target - consumed;
   const over = remaining < 0;
+
+  // Net energy balance so far today: negative means burning more than eaten (deficit)
+  const netBalance = consumed - totalBurned;
+  const inDeficit = netBalance <= 0;
+  const maxCompare = Math.max(totalBurned, consumed, 1);
+  const eatenBarPct = Math.min(100, Math.round((consumed / maxCompare) * 100));
+  const burnedBarPct = Math.min(100, Math.round((totalBurned / maxCompare) * 100));
 
   const size = 196;
   const strokeWidth = 16;
@@ -98,10 +109,69 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
             </div>
           </div>
           <div className="rounded-2xl bg-slate-900/70 border border-slate-800/80 px-3 py-2.5">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Burned</div>
-            <div className="text-base font-semibold text-amber-300 mt-0.5">
-              {burned.toLocaleString()}
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Burned {burnFromWatch ? "(Watch)" : "(Est)"}
             </div>
+            <div className="text-base font-semibold text-amber-300 mt-0.5">
+              {totalBurned.toLocaleString()}
+            </div>
+          </div>
+        </div>
+
+        {/* Burned vs Eaten Energy Balance */}
+        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 px-3.5 py-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-300 font-medium">Burned vs. Eaten Today</span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                inDeficit
+                  ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
+                  : "bg-rose-500/15 text-rose-300 border border-rose-500/25"
+              }`}
+            >
+              {inDeficit
+                ? `${Math.abs(netBalance).toLocaleString()} kcal deficit • On track`
+                : `+${netBalance.toLocaleString()} kcal above burn so far`}
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-[11px]">
+              <span className="w-12 text-slate-400">Burned</span>
+              <div className="flex-1 h-2 rounded-full bg-slate-800/90 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-amber-400 transition-all duration-500"
+                  style={{ width: `${burnedBarPct}%` }}
+                />
+              </div>
+              <span className="w-14 text-right font-semibold text-amber-300">
+                {totalBurned.toLocaleString()}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px]">
+              <span className="w-12 text-slate-400">Eaten</span>
+              <div className="flex-1 h-2 rounded-full bg-slate-800/90 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    inDeficit ? "bg-emerald-400" : "bg-rose-400"
+                  }`}
+                  style={{ width: `${eatenBarPct}%` }}
+                />
+              </div>
+              <span
+                className={`w-14 text-right font-semibold ${
+                  inDeficit ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {consumed.toLocaleString()}
+              </span>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-slate-400">
+            {inDeficit
+              ? `You've burned ${Math.abs(netBalance).toLocaleString()} more kcal than you've eaten so far today (full-day est. ~${projectedDailyBurn.toLocaleString()} kcal).`
+              : `You've eaten ${netBalance.toLocaleString()} kcal more than burned so far (full-day est. ~${projectedDailyBurn.toLocaleString()} kcal).`}
           </div>
         </div>
 
