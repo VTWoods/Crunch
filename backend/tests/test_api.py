@@ -289,13 +289,20 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
             def post(self, url: str, **kwargs):
                 if "oauth2.googleapis.com/token" in url:
                     return _FakeResponse(200, fake_tokens)
+                body = kwargs.get("json") or {}
+                assert "date" in body["range"]["start"]
+                assert "year" in body["range"]["start"]["date"]
                 if "/steps/dataPoints:dailyRollUp" in url:
                     return _FakeResponse(
                         200,
                         {
                             "dailyRollUpDataPoints": [
                                 {
-                                    "range": {"start": {"year": 2026, "month": 12, "day": 15}},
+                                    "range": {
+                                        "start": {
+                                            "date": {"year": 2026, "month": 12, "day": 15}
+                                        }
+                                    },
                                     "steps": {"countSum": "9432"},
                                 }
                             ]
@@ -307,7 +314,11 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
                         {
                             "dailyRollUpDataPoints": [
                                 {
-                                    "range": {"start": {"year": 2026, "month": 12, "day": 15}},
+                                    "range": {
+                                        "start": {
+                                            "date": {"year": 2026, "month": 12, "day": 15}
+                                        }
+                                    },
                                     "heartRate": {"averageBpm": 72, "minBpm": 54, "maxBpm": 146},
                                 }
                             ]

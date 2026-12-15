@@ -162,23 +162,35 @@ def _ensure_valid_access_token(db: Session, conn: GoogleHealthConnection) -> str
     return conn.access_token
 
 
-def _civil_date_obj(d: date) -> dict[str, int]:
+def _civil_date_obj(d: date) -> dict[str, Any]:
     return {
-        "year": d.year,
-        "month": d.month,
-        "day": d.day,
-        "hours": 0,
-        "minutes": 0,
-        "seconds": 0,
+        "date": {
+            "year": d.year,
+            "month": d.month,
+            "day": d.day,
+        },
+        "time": {
+            "hours": 0,
+            "minutes": 0,
+            "seconds": 0,
+            "nanos": 0,
+        },
     }
 
 
 def _extract_date_str(point: dict[str, Any]) -> str | None:
-    # Handle CivilTimeInterval range.start = {year, month, day} or ISO string startTime / date
+    # Handle CivilTimeInterval range.start = {"date": {"year", "month", "day"}} or flat date dict
     rng = point.get("range") or point.get("interval") or {}
-    start = rng.get("start") or point.get("date")
-    if isinstance(start, dict) and all(k in start for k in ("year", "month", "day")):
-        return f"{int(start['year']):04d}-{int(start['month']):02d}-{int(start['day']):02d}"
+    rhr = point.get("dailyRestingHeartRate") if isinstance(point.get("dailyRestingHeartRate"), dict) else {}
+    start = rng.get("start") or point.get("date") or rhr.get("date")
+    if isinstance(start, dict):
+        date_part = start.get("date") if isinstance(start.get("date"), dict) else start
+        if all(k in date_part for k in ("year", "month", "day")):
+            return (
+                f"{int(date_part['year']):04d}-"
+                f"{int(date_part['month']):02d}-"
+                f"{int(date_part['day']):02d}"
+            )
 
     for candidate in (
         rng.get("startTime"),
