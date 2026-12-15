@@ -1,0 +1,148 @@
+import type {
+  AnalyzePhotoResponse,
+  DailyMealsResponse,
+  DashboardData,
+  DayPreference,
+  Exercise,
+  ExerciseCategory,
+  FitnessLevel,
+  FoodItemEstimate,
+  Meal,
+  MealType,
+  PrescriptionType,
+  Profile,
+  ProfileUpdatePayload,
+  ScheduledWorkout,
+  WeeklySchedule,
+  WeightEntry,
+} from "./types";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, init);
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") {
+        detail = data.detail;
+      }
+    } catch {
+      // ignore non-json error bodies
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}
+
+function jsonInit(method: string, body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export function localIsoDate(d: Date = new Date()): string {
+  const yr = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const dy = String(d.getDate()).padStart(2, "0");
+  return `${yr}-${mo}-${dy}`;
+}
+
+export function mondayIsoDate(d: Date = new Date()): string {
+  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = copy.getDay(); // 0=Sun .. 6=Sat
+  const diff = day === 0 ? -6 : 1 - day;
+  copy.setDate(copy.getDate() + diff);
+  return localIsoDate(copy);
+}
+
+export const api = {
+  getDashboard: (date?: string) =>
+    request<DashboardData>(`/api/dashboard${date ? `?date=${encodeURIComponent(date)}` : ""}`),
+
+  getProfile: () => request<Profile>("/api/profile"),
+  updateProfile: (payload: ProfileUpdatePayload) =>
+    request<Profile>("/api/profile", jsonInit("PUT", payload)),
+
+  listWeight: () => request<WeightEntry[]>("/api/weight"),
+  addWeight: (payload: { recorded_date: string; weight_kg: number; note?: string }) =>
+    request<WeightEntry>("/api/weight", jsonInit("POST", payload)),
+  deleteWeight: (id: number) => request<{ deleted: number }>(`/api/weight/${id}`, { method: "DELETE" }),
+
+  getMeals: (date: string) =>
+    request<DailyMealsResponse>(`/api/meals?date=${encodeURIComponent(date)}`),
+
+  analyzeFoodPhoto: (file: File, mealType: MealType, note?: string) => {
+    const form = new FormData();
+    form.append("photo", file);
+    form.append("meal_type", mealType);
+    if (note && note.trim()) {
+      form.append("note", note.trim());
+    }
+    return request<AnalyzePhotoResponse>("/api/meals/analyze-photo", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  createMeal: (payload: {
+    meal_date: string;
+    meal_type: MealType;
+    name: string;
+    calories: number;
+    protein_g: number;
+    carbs_g: number;
+    fat_g: number;
+    confidence?: string | null;
+    portion_notes?: string | null;
+    items?: FoodItemEstimate[];
+    photo_filename?: string | null;
+    source: "photo" | "manual";
+  }) => request<Meal>("/api/meals", jsonInit("POST", payload)),
+
+  deleteMeal: (id: number) => request<{ deleted: number }>(`/api/meals/${id}`, { method: "DELETE" }),
+
+  listExercises: () => request<Exercise[]>("/api/exercises"),
+  toggleExercise: (id: number) =>
+    request<Exercise>(`/api/exercises/${id}/toggle`, { method: "PATCH" }),
+  createExercise: (payload: {
+    name: string;
+    category: ExerciseCategory;
+    muscle_group: string;
+    equipment: string;
+    difficulty: FitnessLevel;
+    prescription_type: PrescriptionType;
+    base_sets: number;
+    base_amount: number;
+    unit_label: string;
+    met_value: number;
+    instructions: string;
+    is_selected: boolean;
+  }) => request<Exercise>("/api/exercises", jsonInit("POST", payload)),
+  deleteExercise: (id: number) =>
+    request<{ deleted: number }>(`/api/exercises/${id}`, { method: "DELETE" }),
+
+  getPreferences: () => request<DayPreference[]>("/api/schedule/preferences"),
+  updatePreferences: (days: DayPreference[]) =>
+    request<DayPreference[]>("/api/schedule/preferences", jsonInit("PUT", { days })),
+
+  getSchedule: (weekStart: string) =>
+    request<WeeklySchedule>(`/api/schedule?week_start=${encodeURIComponent(weekStart)}`),
+  generateSchedule: (weekStart: string) =>
+    request<WeeklySchedule>("/api/schedule/generate", jsonInit("POST", { week_start: weekStart })),
+  addScheduledWorkout: (payload: {
+    week_start: string;
+    day_of_week: number;
+    exercise_id: number;
+    sets: number;
+    amount: number;
+    unit_label?: string;
+  }) => request<ScheduledWorkout>("/api/schedule/entries", jsonInit("POST", payload)),
+  updateScheduledWorkout: (
+    id: number,
+    payload: { sets?: number; amount?: number; completed?: boolean }
+  ) => request<ScheduledWorkout>(`/api/schedule/entries/${id}`, jsonInit("PATCH", payload)),
+  deleteScheduledWorkout: (id: number) =>
+    request<{ deleted: number }>(`/api/schedule/entries/${id}`, { method: "DELETE" }),
+};

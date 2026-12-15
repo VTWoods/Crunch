@@ -1,0 +1,20 @@
+services:
+  crunch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: crunch:latest
+    container_name: crunch
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      CRUNCH_DATA_DIR: /data
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+    volumes:
+      - crunch_data:/data
+
+volumes:
+  crunch_data:

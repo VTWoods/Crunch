@@ -1,0 +1,541 @@
+import React, { useEffect, useState } from "react";
+import { Check, Scale, Sparkles, Trash2 } from "lucide-react";
+import { api, localIsoDate } from "../api";
+import type {
+  ActivityLevel,
+  FitnessLevel,
+  Profile,
+  SexType,
+  UnitSystem,
+  WeightEntry,
+} from "../types";
+
+interface ProfileViewProps {
+  profile: Profile;
+  weightEntries: WeightEntry[];
+  onRefresh: () => Promise<void>;
+}
+
+const EQUIPMENT_LIST = [
+  { id: "bodyweight", label: "Bodyweight (No Equipment)" },
+  { id: "dumbbells", label: "Dumbbells" },
+  { id: "resistance_bands", label: "Resistance Bands" },
+  { id: "kettlebell", label: "Kettlebell" },
+  { id: "jump_rope", label: "Jump Rope" },
+  { id: "pullup_bar", label: "Pull-Up Bar" },
+  { id: "cardio_machine", label: "Bike / Treadmill" },
+];
+
+const KG_PER_LB = 0.45359237;
+const CM_PER_INCH = 2.54;
+
+function cmToFeetInches(cm: number): { feet: number; inches: number } {
+  const totalIn = Math.round(cm / CM_PER_INCH);
+  return { feet: Math.floor(totalIn / 12), inches: totalIn % 12 };
+}
+
+export const ProfileView: React.FC<ProfileViewProps> = ({
+  profile,
+  weightEntries,
+  onRefresh,
+}) => {
+  const [unit, setUnit] = useState<UnitSystem>(profile.unit_system);
+  const [name, setName] = useState(profile.name);
+  const [sex, setSex] = useState<SexType>(profile.sex);
+  const [age, setAge] = useState(profile.age);
+  const [heightCm, setHeightCm] = useState(profile.height_cm);
+  const [feet, setFeet] = useState(cmToFeetInches(profile.height_cm).feet);
+  const [inches, setInches] = useState(cmToFeetInches(profile.height_cm).inches);
+  const [weightInput, setWeightInput] = useState(
+    profile.unit_system === "imperial"
+      ? (profile.weight_kg / KG_PER_LB).toFixed(1)
+      : profile.weight_kg.toFixed(1)
+  );
+  const [goalWeightInput, setGoalWeightInput] = useState(
+    profile.unit_system === "imperial"
+      ? (profile.goal_weight_kg / KG_PER_LB).toFixed(1)
+      : profile.goal_weight_kg.toFixed(1)
+  );
+  const [activityLevel, setActivityLevel] = useState<ActivityLevel>(profile.activity_level);
+  const [weeklyLossKg, setWeeklyLossKg] = useState(profile.weekly_loss_kg);
+  const [fitnessLevel, setFitnessLevel] = useState<FitnessLevel>(profile.fitness_level);
+  const [equipment, setEquipment] = useState<string[]>(profile.available_equipment);
+  const [customCalories, setCustomCalories] = useState<string>(
+    profile.custom_calorie_target ? String(profile.custom_calorie_target) : ""
+  );
+
+  const [saving, setSaving] = useState(false);
+  const [savedBanner, setSavedBanner] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Weight check-in form
+  const [checkinWeight, setCheckinWeight] = useState(weightInput);
+  const [checkinNote, setCheckinNote] = useState("");
+
+  useEffect(() => {
+    setUnit(profile.unit_system);
+    setName(profile.name);
+    setSex(profile.sex);
+    setAge(profile.age);
+    setHeightCm(profile.height_cm);
+    const fi = cmToFeetInches(profile.height_cm);
+    setFeet(fi.feet);
+    setInches(fi.inches);
+    const wStr =
+      profile.unit_system === "imperial"
+        ? (profile.weight_kg / KG_PER_LB).toFixed(1)
+        : profile.weight_kg.toFixed(1);
+    const gStr =
+      profile.unit_system === "imperial"
+        ? (profile.goal_weight_kg / KG_PER_LB).toFixed(1)
+        : profile.goal_weight_kg.toFixed(1);
+    setWeightInput(wStr);
+    setGoalWeightInput(gStr);
+    setCheckinWeight(wStr);
+    setActivityLevel(profile.activity_level);
+    setWeeklyLossKg(profile.weekly_loss_kg);
+    setFitnessLevel(profile.fitness_level);
+    setEquipment(profile.available_equipment);
+    setCustomCalories(profile.custom_calorie_target ? String(profile.custom_calorie_target) : "");
+  }, [profile]);
+
+  const switchUnit = (next: UnitSystem) => {
+    if (next === unit) return;
+    const currW = parseFloat(weightInput) || 0;
+    const currG = parseFloat(goalWeightInput) || 0;
+    if (next === "metric") {
+      const totalCm = Math.round((feet * 12 + inches) * CM_PER_INCH);
+      setHeightCm(totalCm);
+      setWeightInput((currW * KG_PER_LB).toFixed(1));
+      setGoalWeightInput((currG * KG_PER_LB).toFixed(1));
+      setCheckinWeight((currW * KG_PER_LB).toFixed(1));
+    } else {
+      const fi = cmToFeetInches(heightCm);
+      setFeet(fi.feet);
+      setInches(fi.inches);
+      setWeightInput((currW / KG_PER_LB).toFixed(1));
+      setGoalWeightInput((currG / KG_PER_LB).toFixed(1));
+      setCheckinWeight((currW / KG_PER_LB).toFixed(1));
+    }
+    setUnit(next);
+  };
+
+  const toggleEquip = (id: string) => {
+    if (id === "bodyweight") return;
+    setEquipment((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    setSavedBanner(false);
+    try {
+      const finalHeightCm =
+        unit === "imperial" ? Number(((feet * 12 + inches) * CM_PER_INCH).toFixed(1)) : heightCm;
+      const wVal = parseFloat(weightInput);
+      const gVal = parseFloat(goalWeightInput);
+      const finalWeightKg = unit === "imperial" ? wVal * KG_PER_LB : wVal;
+      const finalGoalKg = unit === "imperial" ? gVal * KG_PER_LB : gVal;
+
+      await api.updateProfile({
+        name: name.trim() || "Athlete",
+        sex,
+        age,
+        height_cm: finalHeightCm,
+        weight_kg: Number(finalWeightKg.toFixed(2)),
+        goal_weight_kg: Number(finalGoalKg.toFixed(2)),
+        activity_level: activityLevel,
+        weekly_loss_kg: weeklyLossKg,
+        fitness_level: fitnessLevel,
+        available_equipment: equipment,
+        unit_system: unit,
+        custom_calorie_target: customCalories.trim() ? parseInt(customCalories, 10) : null,
+      });
+      await onRefresh();
+      setSavedBanner(true);
+      window.setTimeout(() => setSavedBanner(false), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save profile.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLogWeight = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = parseFloat(checkinWeight);
+    if (Number.isNaN(val) || val <= 0) return;
+    const kg = unit === "imperial" ? val * KG_PER_LB : val;
+    await api.addWeight({
+      recorded_date: localIsoDate(),
+      weight_kg: Number(kg.toFixed(2)),
+      note: checkinNote.trim() || undefined,
+    });
+    setCheckinNote("");
+    await onRefresh();
+  };
+
+  const { targets } = profile;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-white tracking-tight">Physique &amp; Calorie Target</h1>
+          <p className="text-xs text-slate-400">
+            Crunch calculates your BMR, TDEE, safe calorie deficit, and macros from your body
+            metrics
+          </p>
+        </div>
+
+        <div className="inline-flex rounded-2xl bg-slate-900 border border-slate-800 p-1">
+          <button
+            type="button"
+            onClick={() => switchUnit("imperial")}
+            className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              unit === "imperial" ? "bg-emerald-500 text-slate-950" : "text-slate-400"
+            }`}
+          >
+            Imperial (lb / ft)
+          </button>
+          <button
+            type="button"
+            onClick={() => switchUnit("metric")}
+            className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              unit === "metric" ? "bg-emerald-500 text-slate-950" : "text-slate-400"
+            }`}
+          >
+            Metric (kg / cm)
+          </button>
+        </div>
+      </div>
+
+      {/* Calculated Target Breakdown */}
+      <section className="glass-card rounded-3xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-emerald-400" />
+          <h2 className="text-base font-semibold text-white">Your Daily Nutrition Blueprint</h2>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/30 p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-emerald-300">Daily Target</div>
+            <div className="text-2xl font-bold text-white mt-0.5">
+              {targets.daily_calorie_target.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-emerald-200/80">kcal / day</div>
+          </div>
+          <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">Maintenance (TDEE)</div>
+            <div className="text-xl font-bold text-white mt-0.5">{targets.tdee.toLocaleString()}</div>
+            <div className="text-[11px] text-slate-400">BMR {targets.bmr} kcal</div>
+          </div>
+          <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">Daily Deficit</div>
+            <div className="text-xl font-bold text-sky-300 mt-0.5">-{targets.daily_deficit}</div>
+            <div className="text-[11px] text-slate-400">
+              {targets.estimated_weeks_to_goal
+                ? `~${targets.estimated_weeks_to_goal} wks to goal`
+                : "At/near goal"}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-3.5">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">Macro Split</div>
+            <div className="text-sm font-bold text-white mt-1">
+              P {targets.protein_g}g • C {targets.carbs_g}g • F {targets.fat_g}g
+            </div>
+            <div className="text-[11px] text-slate-400 mt-0.5">BMI {targets.bmi}</div>
+          </div>
+        </div>
+
+        {targets.safe_floor_applied && (
+          <p className="text-xs text-amber-300">
+            Note: A safe minimum daily floor was automatically applied to protect nutrition &amp;
+            energy levels.
+          </p>
+        )}
+      </section>
+
+      {/* Profile Form */}
+      <form onSubmit={handleSaveProfile} className="glass-card rounded-3xl p-5 space-y-5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">Name</span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">Sex (for BMR formula)</span>
+            <select
+              value={sex}
+              onChange={(e) => setSex(e.target.value as SexType)}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            >
+              <option value="male">Male</option>
+              <option value="female">Female</option>
+              <option value="other">Other / Neutral</option>
+            </select>
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">Age</span>
+            <input
+              type="number"
+              min={13}
+              max={105}
+              value={age}
+              onChange={(e) => setAge(Number(e.target.value))}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {unit === "imperial" ? (
+            <div className="space-y-1">
+              <span className="text-xs text-slate-400">Height (ft / in)</span>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  min={3}
+                  max={8}
+                  value={feet}
+                  onChange={(e) => setFeet(Number(e.target.value))}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={11}
+                  value={inches}
+                  onChange={(e) => setInches(Number(e.target.value))}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+                />
+              </div>
+            </div>
+          ) : (
+            <label className="block space-y-1">
+              <span className="text-xs text-slate-400">Height (cm)</span>
+              <input
+                type="number"
+                min={100}
+                max={240}
+                value={heightCm}
+                onChange={(e) => setHeightCm(Number(e.target.value))}
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+              />
+            </label>
+          )}
+
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">
+              Current Weight ({unit === "imperial" ? "lb" : "kg"})
+            </span>
+            <input
+              type="number"
+              step="0.1"
+              value={weightInput}
+              onChange={(e) => setWeightInput(e.target.value)}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">
+              Goal Weight ({unit === "imperial" ? "lb" : "kg"})
+            </span>
+            <input
+              type="number"
+              step="0.1"
+              value={goalWeightInput}
+              onChange={(e) => setGoalWeightInput(e.target.value)}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">Daily Activity Level</span>
+            <select
+              value={activityLevel}
+              onChange={(e) => setActivityLevel(e.target.value as ActivityLevel)}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            >
+              <option value="sedentary">Sedentary (desk job)</option>
+              <option value="light">Lightly active (1–3 days/wk)</option>
+              <option value="moderate">Moderately active (3–5 days/wk)</option>
+              <option value="active">Very active (6–7 days/wk)</option>
+              <option value="very_active">Athlete / physical job</option>
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">Weight Loss Pace</span>
+            <select
+              value={String(weeklyLossKg)}
+              onChange={(e) => setWeeklyLossKg(Number(e.target.value))}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            >
+              <option value="0">Maintain weight (0 / wk)</option>
+              <option value="0.25">Gentle (~0.5 lb / 0.25 kg per wk)</option>
+              <option value="0.5">Steady (~1.0 lb / 0.5 kg per wk)</option>
+              <option value="0.75">Brisk (~1.5 lb / 0.75 kg per wk)</option>
+              <option value="1">Aggressive (~2.0 lb / 1.0 kg per wk)</option>
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">Exercise Fitness Level</span>
+            <select
+              value={fitnessLevel}
+              onChange={(e) => setFitnessLevel(e.target.value as FitnessLevel)}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2.5 text-sm text-white"
+            >
+              <option value="beginner">Beginner (lighter volume)</option>
+              <option value="intermediate">Intermediate (standard volume)</option>
+              <option value="advanced">Advanced (higher volume)</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="space-y-2">
+          <span className="text-xs text-slate-400 block">Equipment You Have Available</span>
+          <div className="flex flex-wrap gap-2">
+            {EQUIPMENT_LIST.map((eq) => {
+              const active = equipment.includes(eq.id);
+              return (
+                <button
+                  key={eq.id}
+                  type="button"
+                  onClick={() => toggleEquip(eq.id)}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-medium border transition cursor-pointer ${
+                    active
+                      ? "bg-emerald-500/20 text-emerald-200 border-emerald-500/40"
+                      : "bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200"
+                  }`}
+                >
+                  {eq.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <label className="block space-y-1 max-w-xs">
+          <span className="text-xs text-slate-400">Optional Custom Calorie Override (leave blank for auto)</span>
+          <input
+            type="number"
+            min={1000}
+            max={6000}
+            value={customCalories}
+            onChange={(e) => setCustomCalories(e.target.value)}
+            placeholder="Auto-calculated"
+            className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white"
+          />
+        </label>
+
+        {error && (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            {error}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between pt-1">
+          {savedBanner ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+              <Check className="w-4 h-4" /> Profile &amp; targets updated!
+            </span>
+          ) : (
+            <span className="text-xs text-slate-500">
+              Recalculates your calorie budget immediately
+            </span>
+          )}
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 hover:brightness-110 transition cursor-pointer"
+          >
+            {saving ? "Saving..." : "Save Physique"}
+          </button>
+        </div>
+      </form>
+
+      {/* Weight Check-In Log */}
+      <section className="glass-card rounded-3xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Scale className="w-4 h-4 text-sky-400" />
+          <h2 className="text-base font-semibold text-white">Weight Check-In</h2>
+        </div>
+
+        <form onSubmit={handleLogWeight} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+          <input
+            type="number"
+            step="0.1"
+            value={checkinWeight}
+            onChange={(e) => setCheckinWeight(e.target.value)}
+            placeholder={`Weight (${unit === "imperial" ? "lb" : "kg"})`}
+            className="rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white"
+          />
+          <input
+            type="text"
+            value={checkinNote}
+            onChange={(e) => setCheckinNote(e.target.value)}
+            placeholder="Optional note (e.g. morning weigh-in)"
+            className="sm:col-span-2 rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white"
+          />
+          <button
+            type="submit"
+            className="rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 px-4 py-2 text-xs font-semibold text-white transition cursor-pointer"
+          >
+            Log Weigh-In
+          </button>
+        </form>
+
+        {weightEntries.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {weightEntries
+              .slice()
+              .reverse()
+              .slice(0, 8)
+              .map((entry) => {
+                const displayW =
+                  unit === "imperial"
+                    ? `${(entry.weight_kg / KG_PER_LB).toFixed(1)} lb`
+                    : `${entry.weight_kg.toFixed(1)} kg`;
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex items-center justify-between rounded-xl bg-slate-900/70 border border-slate-800/80 px-3.5 py-2 text-xs"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="text-slate-400 font-mono">{entry.recorded_date}</span>
+                      <span className="font-bold text-white">{displayW}</span>
+                      {entry.note && <span className="text-slate-400">— {entry.note}</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteWeight(entry.id);
+                        await onRefresh();
+                      }}
+                      className="text-slate-500 hover:text-rose-400 p-1 cursor-pointer"
+                      aria-label="Delete weigh-in"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};
