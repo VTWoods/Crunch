@@ -79,8 +79,9 @@ export default function App() {
   const loadAll = useCallback(async () => {
     try {
       setError(null);
-      const [dash, meals, sched, prefs, exs, weights] = await Promise.all([
-        api.getDashboard(localIsoDate()),
+      // Load dashboard first so auth redirects / first-time user provisioning happen cleanly once
+      const dash = await api.getDashboard(localIsoDate());
+      const [meals, sched, prefs, exs, weights] = await Promise.all([
         api.getMeals(selectedDate),
         api.getSchedule(weekStart),
         api.getPreferences(),
@@ -313,13 +314,22 @@ export default function App() {
             ) : error ? (
               <div className="glass-card rounded-3xl p-6 text-center space-y-3">
                 <p className="text-sm text-rose-300 font-medium">{error}</p>
-                <button
-                  type="button"
-                  onClick={() => void loadAll()}
-                  className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 cursor-pointer"
-                >
-                  Retry
-                </button>
+                <div className="flex items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void loadAll()}
+                    className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="rounded-xl bg-slate-800 border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
+                  >
+                    Reload Page
+                  </button>
+                </div>
               </div>
             ) : (
               <>

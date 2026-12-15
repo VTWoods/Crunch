@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from datetime import UTC, date, datetime
 
 from fastapi import Depends, HTTPException, Request
@@ -13,6 +14,7 @@ from .exercise_catalog import ensure_user_initialized
 from .scheduler import generate_weekly_schedule, monday_of_week
 
 LEGACY_EXTERNAL_KEY = "legacy-primary"
+_USER_PROVISION_LOCK = threading.Lock()
 
 
 def _first_header(request: Request, names: tuple[str, ...]) -> str | None:
@@ -66,38 +68,9 @@ def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
 
     if identity is not None:
         external_key, username, email, display_name = identity
+        # Fast path: existing user already provisioned
         user = db.scalars(select(User).where(User.external_key == external_key)).first()
-
-        if user is None:
-            # Seamlessly claim the pre-existing single-user data row on first OAuth sign-in
-            total_users = db.scalar(select(func.count(User.id))) or 0
-            legacy_user = (
-                db.scalars(select(User).where(User.external_key == LEGACY_EXTERNAL_KEY)).first()
-                if total_users == 1
-                else None
-            )
-            if legacy_user is not None:
-                legacy_user.external_key = external_key
-                legacy_user.username = username
-                legacy_user.email = email
-                legacy_user.display_name = display_name
-                legacy_user.last_seen_at = now
-                db.commit()
-                db.refresh(legacy_user)
-                user = legacy_user
-            else:
-                user = User(
-                    external_key=external_key,
-                    username=username,
-                    email=email,
-                    display_name=display_name,
-                    created_at=now,
-                    last_seen_at=now,
-                )
-                db.add(user)
-                db.commit()
-                db.refresh(user)
-        else:
+        if user is not None:
             changed = False
             if user.username != username:
                 user.username = username
@@ -108,15 +81,46 @@ def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
             if display_name and user.display_name != display_name:
                 user.display_name = display_name
                 changed = True
-            user.last_seen_at = now
             if changed:
+                user.last_seen_at = now
                 db.commit()
                 db.refresh(user)
-            else:
-                db.commit()
+            return user, "caddy_oauth"
 
-        _initialize_new_user_state(db, user)
-        return user, "caddy_oauth"
+        # Serialized provisioning path so concurrent initial page requests never race
+        with _USER_PROVISION_LOCK:
+            db.expire_all()
+            user = db.scalars(select(User).where(User.external_key == external_key)).first()
+            if user is None:
+                total_users = db.scalar(select(func.count(User.id))) or 0
+                legacy_user = (
+                    db.scalars(select(User).where(User.external_key == LEGACY_EXTERNAL_KEY)).first()
+                    if total_users == 1
+                    else None
+                )
+                if legacy_user is not None:
+                    legacy_user.external_key = external_key
+                    legacy_user.username = username
+                    legacy_user.email = email
+                    legacy_user.display_name = display_name
+                    legacy_user.last_seen_at = now
+                    db.commit()
+                    db.refresh(legacy_user)
+                    user = legacy_user
+                else:
+                    user = User(
+                        external_key=external_key,
+                        username=username,
+                        email=email,
+                        display_name=display_name,
+                        created_at=now,
+                        last_seen_at=now,
+                    )
+                    db.add(user)
+                    db.commit()
+                    db.refresh(user)
+            _initialize_new_user_state(db, user)
+            return user, "caddy_oauth"
 
     if settings.auth_mode == "proxy_required":
         raise HTTPException(
@@ -125,22 +129,22 @@ def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
         )
 
     # Local / proxy_optional mode: fall back to the primary local account
-    user = db.scalars(select(User).order_by(User.id.asc()).limit(1)).first()
-    if user is None:
-        user = User(
-            external_key=LEGACY_EXTERNAL_KEY,
-            username="athlete",
-            email=None,
-            display_name="Athlete",
-            created_at=now,
-            last_seen_at=now,
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-
-    _initialize_new_user_state(db, user)
-    return user, "local"
+    with _USER_PROVISION_LOCK:
+        user = db.scalars(select(User).order_by(User.id.asc()).limit(1)).first()
+        if user is None:
+            user = User(
+                external_key=LEGACY_EXTERNAL_KEY,
+                username="athlete",
+                email=None,
+                display_name="Athlete",
+                created_at=now,
+                last_seen_at=now,
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        _initialize_new_user_state(db, user)
+        return user, "local"
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
