@@ -34,6 +34,7 @@ class UserProfile(Base):
     )
     unit_system: Mapped[str] = mapped_column(String(16), default="imperial")  # imperial, metric
     custom_calorie_target: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    step_goal: Mapped[int] = mapped_column(Integer, default=8000)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
@@ -132,3 +133,30 @@ class ScheduledWorkout(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     exercise: Mapped[Exercise] = relationship(back_populates="scheduled_entries")
+
+
+class GoogleHealthConnection(Base):
+    __tablename__ = "google_health_connection"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    access_token: Mapped[str] = mapped_column(Text)
+    refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    scopes: Mapped[str] = mapped_column(Text, default="")
+    connected_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class DailyHealthMetric(Base):
+    __tablename__ = "daily_health_metrics"
+
+    metric_date: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD
+    steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    avg_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    min_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    resting_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source: Mapped[str] = mapped_column(String(24), default="google_health")
+    synced_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+

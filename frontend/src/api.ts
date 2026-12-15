@@ -148,4 +148,15 @@ export const api = {
   ) => request<ScheduledWorkout>(`/api/schedule/entries/${id}`, jsonInit("PATCH", payload)),
   deleteScheduledWorkout: (id: number) =>
     request<{ deleted: number }>(`/api/schedule/entries/${id}`, { method: "DELETE" }),
+
+  getGoogleHealthAuthUrl: () =>
+    request<{ auth_url: string; redirect_uri: string }>("/api/google-health/auth-url"),
+  syncGoogleHealth: (days = 7) =>
+    request<{
+      synced_days: number;
+      last_synced_at: string | null;
+      last_sync_error: string | null;
+    }>(`/api/google-health/sync?days=${days}`, { method: "POST" }),
+  disconnectGoogleHealth: () =>
+    request<{ disconnected: boolean }>("/api/google-health/disconnect", { method: "DELETE" }),
 };

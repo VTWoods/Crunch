@@ -7,18 +7,29 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote_plus
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from .config import settings
 from .database import Base, SessionLocal, engine, get_db
-from .models import DayPreference, Exercise, MealLog, ScheduledWorkout, UserProfile, WeightEntry
+from .models import (
+    DailyHealthMetric,
+    DayPreference,
+    Exercise,
+    GoogleHealthConnection,
+    MealLog,
+    ScheduledWorkout,
+    UserProfile,
+    WeightEntry,
+)
 from .schemas import (
     AnalyzePhotoResponse,
+    DailyHealthMetricResponse,
+    DailyHealthMetricUpsert,
     DailyMealsResponse,
     DashboardResponse,
     DayPreferenceItem,
@@ -30,6 +41,9 @@ from .schemas import (
     ExerciseUpdate,
     FoodItemEstimate,
     GenerateScheduleRequest,
+    GoogleHealthAuthUrlResponse,
+    GoogleHealthStatusResponse,
+    GoogleHealthSyncResponse,
     HistoryDay,
     MealCreate,
     MealResponse,
@@ -45,6 +59,15 @@ from .schemas import (
 )
 from .services.exercise_catalog import seed_initial_data
 from .services.food_vision import analyze_food_photo
+from .services.google_health import (
+    GOOGLE_HEALTH_SCOPES,
+    build_auth_url,
+    consume_oauth_state,
+    exchange_code_for_tokens,
+    is_google_health_configured,
+    save_connection_tokens,
+    sync_google_health,
+)
 from .services.nutrition import calculate_calorie_targets
 from .services.scheduler import (
     DAY_NAMES,
@@ -87,6 +110,7 @@ def _serialize_profile(profile: UserProfile) -> ProfileResponse:
         available_equipment=equipment,
         unit_system=profile.unit_system,  # type: ignore[arg-type]
         custom_calorie_target=profile.custom_calorie_target,
+        step_goal=profile.step_goal or 8000,
         targets=targets,
     )
 
@@ -296,9 +320,49 @@ def _ensure_schema_migrations() -> None:
     if not settings.database_url.startswith("sqlite"):
         return
     with engine.begin() as conn:
-        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(exercises)")).fetchall()}
-        if "video_url" not in cols:
+        ex_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(exercises)")).fetchall()}
+        if "video_url" not in ex_cols:
             conn.execute(text("ALTER TABLE exercises ADD COLUMN video_url VARCHAR(500)"))
+
+        prof_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(user_profile)")).fetchall()
+        }
+        if "step_goal" not in prof_cols:
+            conn.execute(text("ALTER TABLE user_profile ADD COLUMN step_goal INTEGER DEFAULT 8000"))
+
+
+def _resolve_google_redirect_uri(request: Request) -> str:
+    if settings.google_health_redirect_uri:
+        return settings.google_health_redirect_uri
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}/api/google-health/callback"
+
+
+def _serialize_health_metric(row: DailyHealthMetric) -> DailyHealthMetricResponse:
+    return DailyHealthMetricResponse(
+        metric_date=row.metric_date,
+        steps=row.steps,
+        avg_heart_rate=row.avg_heart_rate,
+        min_heart_rate=row.min_heart_rate,
+        max_heart_rate=row.max_heart_rate,
+        resting_heart_rate=row.resting_heart_rate,
+        source=row.source,
+        synced_at=row.synced_at.isoformat() if row.synced_at else None,
+    )
+
+
+def _build_google_health_status(db: Session, request: Request) -> GoogleHealthStatusResponse:
+    conn = db.get(GoogleHealthConnection, 1)
+    scopes = [s for s in (conn.scopes.split() if conn and conn.scopes else GOOGLE_HEALTH_SCOPES)]
+    return GoogleHealthStatusResponse(
+        configured=is_google_health_configured(),
+        connected=conn is not None,
+        redirect_uri=_resolve_google_redirect_uri(request),
+        scopes=scopes,
+        last_synced_at=conn.last_synced_at.isoformat() if conn and conn.last_synced_at else None,
+        last_sync_error=conn.last_sync_error if conn else None,
+    )
 
 
 @asynccontextmanager
@@ -338,12 +402,14 @@ def health() -> dict:
         "status": "ok",
         "gemini_configured": bool(settings.gemini_api_key),
         "gemini_model": settings.gemini_model,
+        "google_health_configured": is_google_health_configured(),
     }
 
 
 # ---------------- Dashboard ----------------
 @app.get("/api/dashboard", response_model=DashboardResponse)
 def get_dashboard(
+    request: Request,
     date_str: str | None = Query(default=None, alias="date"),
     db: Session = Depends(get_db),
 ) -> DashboardResponse:
@@ -400,6 +466,17 @@ def get_dashboard(
             )
         )
 
+    metrics_7d = list(
+        db.scalars(
+            select(DailyHealthMetric)
+            .where(DailyHealthMetric.metric_date.in_(date_isos))
+            .order_by(DailyHealthMetric.metric_date.asc())
+        ).all()
+    )
+    metrics_by_date = {m.metric_date: _serialize_health_metric(m) for m in metrics_7d}
+    today_health = metrics_by_date.get(target_iso)
+    google_health_status = _build_google_health_status(db, request)
+
     return DashboardResponse(
         today=target_iso,
         week_start=weekly.week_start,
@@ -415,6 +492,15 @@ def get_dashboard(
         },
         history_7d=history,
         gemini_configured=bool(settings.gemini_api_key),
+        google_health=google_health_status,
+        today_health=today_health,
+        health_metrics_7d=[
+            metrics_by_date.get(
+                d_iso,
+                DailyHealthMetricResponse(metric_date=d_iso, source="none"),
+            )
+            for d_iso in date_isos
+        ],
     )
 
 
@@ -440,6 +526,7 @@ def update_profile(payload: ProfileUpdate, db: Session = Depends(get_db)) -> Pro
     profile.available_equipment_json = json.dumps(equipment)
     profile.unit_system = payload.unit_system
     profile.custom_calorie_target = payload.custom_calorie_target
+    profile.step_goal = payload.step_goal
     profile.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(profile)
@@ -823,6 +910,118 @@ def delete_scheduled_workout(entry_id: int, db: Session = Depends(get_db)) -> di
     db.delete(entry)
     db.commit()
     return {"deleted": entry_id}
+
+
+# ---------------- Google Health & Daily Metrics ----------------
+@app.get("/api/google-health/status", response_model=GoogleHealthStatusResponse)
+def google_health_status(
+    request: Request, db: Session = Depends(get_db)
+) -> GoogleHealthStatusResponse:
+    return _build_google_health_status(db, request)
+
+
+@app.get("/api/google-health/auth-url", response_model=GoogleHealthAuthUrlResponse)
+def google_health_auth_url(request: Request) -> GoogleHealthAuthUrlResponse:
+    redirect_uri = _resolve_google_redirect_uri(request)
+    auth_url, _state = build_auth_url(redirect_uri)
+    return GoogleHealthAuthUrlResponse(auth_url=auth_url, redirect_uri=redirect_uri)
+
+
+@app.get("/api/google-health/callback")
+def google_health_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    db: Session = Depends(get_db),
+):
+    if error:
+        return RedirectResponse(url=f"/?google_health=error&reason={quote_plus(error)}")
+    if not code or not state:
+        return RedirectResponse(url="/?google_health=error&reason=missing_code_or_state")
+
+    redirect_uri = consume_oauth_state(state)
+    if redirect_uri is None:
+        return RedirectResponse(url="/?google_health=error&reason=invalid_or_expired_state")
+
+    try:
+        token_data = exchange_code_for_tokens(code, redirect_uri)
+        save_connection_tokens(db, token_data)
+        try:
+            sync_google_health(db, days=7)
+        except HTTPException:
+            # Connection is saved even if the initial sync returns a partial/empty warning
+            pass
+    except HTTPException as exc:
+        return RedirectResponse(
+            url=f"/?google_health=error&reason={quote_plus(str(exc.detail)[:180])}"
+        )
+
+    return RedirectResponse(url="/?google_health=connected")
+
+
+@app.post("/api/google-health/sync", response_model=GoogleHealthSyncResponse)
+def google_health_sync_endpoint(
+    days: int = Query(default=7, ge=1, le=14),
+    db: Session = Depends(get_db),
+) -> GoogleHealthSyncResponse:
+    rows = sync_google_health(db, days=days)
+    conn = db.get(GoogleHealthConnection, 1)
+    return GoogleHealthSyncResponse(
+        synced_days=len(rows),
+        last_synced_at=conn.last_synced_at.isoformat() if conn and conn.last_synced_at else None,
+        last_sync_error=conn.last_sync_error if conn else None,
+        metrics=[_serialize_health_metric(r) for r in rows],
+    )
+
+
+@app.delete("/api/google-health/disconnect")
+def google_health_disconnect(db: Session = Depends(get_db)) -> dict:
+    conn = db.get(GoogleHealthConnection, 1)
+    if conn is not None:
+        db.delete(conn)
+        db.commit()
+    return {"disconnected": True}
+
+
+@app.get("/api/health-metrics", response_model=list[DailyHealthMetricResponse])
+def list_health_metrics(
+    days: int = Query(default=14, ge=1, le=90),
+    db: Session = Depends(get_db),
+) -> list[DailyHealthMetricResponse]:
+    start_iso = (date.today() - timedelta(days=days - 1)).isoformat()
+    rows = list(
+        db.scalars(
+            select(DailyHealthMetric)
+            .where(DailyHealthMetric.metric_date >= start_iso)
+            .order_by(DailyHealthMetric.metric_date.asc())
+        ).all()
+    )
+    return [_serialize_health_metric(r) for r in rows]
+
+
+@app.put("/api/health-metrics", response_model=DailyHealthMetricResponse)
+def upsert_health_metric(
+    payload: DailyHealthMetricUpsert, db: Session = Depends(get_db)
+) -> DailyHealthMetricResponse:
+    row = db.get(DailyHealthMetric, payload.metric_date)
+    if row is None:
+        row = DailyHealthMetric(metric_date=payload.metric_date, source="manual")
+        db.add(row)
+    if payload.steps is not None:
+        row.steps = payload.steps
+    if payload.avg_heart_rate is not None:
+        row.avg_heart_rate = payload.avg_heart_rate
+    if payload.min_heart_rate is not None:
+        row.min_heart_rate = payload.min_heart_rate
+    if payload.max_heart_rate is not None:
+        row.max_heart_rate = payload.max_heart_rate
+    if payload.resting_heart_rate is not None:
+        row.resting_heart_rate = payload.resting_heart_rate
+    row.source = "manual"
+    row.synced_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(row)
+    return _serialize_health_metric(row)
 
 
 # ---------------- Static Uploads & Frontend SPA ----------------

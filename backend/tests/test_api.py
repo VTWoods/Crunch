@@ -238,3 +238,121 @@ def test_exercise_youtube_links(client: TestClient) -> None:
     assert "youtube.com/results?search_query=" in cleared.json()["youtube_url"]
 
 
+def test_google_health_oauth_and_sync(client: TestClient) -> None:
+    from app.config import settings
+    from app.services import google_health as gh_mod
+
+    orig_id = settings.google_health_client_id
+    orig_secret = settings.google_health_client_secret
+    settings.google_health_client_id = "test-client-id"
+    settings.google_health_client_secret = "test-client-secret"
+
+    try:
+        status = client.get("/api/google-health/status").json()
+        assert status["configured"] is True
+        assert status["connected"] is False
+
+        auth_res = client.get("/api/google-health/auth-url")
+        assert auth_res.status_code == 200
+        auth_url = auth_res.json()["auth_url"]
+        assert "accounts.google.com/o/oauth2/v2/auth" in auth_url
+        assert "googlehealth.activity_and_fitness.readonly" in auth_url
+
+        # Extract state from auth_url and simulate OAuth callback + sync
+        state = auth_url.split("state=")[1].split("&")[0]
+        fake_tokens = {
+            "access_token": "ya29.fake-access",
+            "refresh_token": "1//fake-refresh",
+            "expires_in": 3600,
+            "scope": " ".join(gh_mod.GOOGLE_HEALTH_SCOPES),
+        }
+
+        class _FakeResponse:
+            def __init__(self, status_code: int, body: dict):
+                self.status_code = status_code
+                self._body = body
+                self.text = str(body)
+
+            def json(self) -> dict:
+                return self._body
+
+        class _FakeHttpxClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url: str, **kwargs):
+                if "oauth2.googleapis.com/token" in url:
+                    return _FakeResponse(200, fake_tokens)
+                if "/steps/dataPoints:dailyRollUp" in url:
+                    return _FakeResponse(
+                        200,
+                        {
+                            "dailyRollUpDataPoints": [
+                                {
+                                    "range": {"start": {"year": 2026, "month": 12, "day": 15}},
+                                    "steps": {"countSum": "9432"},
+                                }
+                            ]
+                        },
+                    )
+                if "/heart-rate/dataPoints:dailyRollUp" in url:
+                    return _FakeResponse(
+                        200,
+                        {
+                            "dailyRollUpDataPoints": [
+                                {
+                                    "range": {"start": {"year": 2026, "month": 12, "day": 15}},
+                                    "heartRate": {"averageBpm": 72, "minBpm": 54, "maxBpm": 146},
+                                }
+                            ]
+                        },
+                    )
+                return _FakeResponse(404, {})
+
+            def get(self, url: str, **kwargs):
+                if "/daily-resting-heart-rate/dataPoints" in url:
+                    return _FakeResponse(
+                        200,
+                        {
+                            "dataPoints": [
+                                {
+                                    "date": {"year": 2026, "month": 12, "day": 15},
+                                    "dailyRestingHeartRate": {"beatsPerMinute": 58},
+                                }
+                            ]
+                        },
+                    )
+                return _FakeResponse(404, {})
+
+        with patch("app.services.google_health.httpx.Client", _FakeHttpxClient):
+            cb = client.get(
+                "/api/google-health/callback",
+                params={"code": "fake-code", "state": state},
+                follow_redirects=False,
+            )
+            assert cb.status_code == 307
+            assert cb.headers["location"] == "/?google_health=connected"
+
+        dash = client.get("/api/dashboard", params={"date": "2026-12-15"}).json()
+        assert dash["google_health"]["connected"] is True
+        assert dash["today_health"]["steps"] == 9432
+        assert dash["today_health"]["avg_heart_rate"] == 72
+        assert dash["today_health"]["min_heart_rate"] == 54
+        assert dash["today_health"]["max_heart_rate"] == 146
+        assert dash["today_health"]["resting_heart_rate"] == 58
+
+        disc = client.delete("/api/google-health/disconnect")
+        assert disc.status_code == 200
+        assert client.get("/api/google-health/status").json()["connected"] is False
+    finally:
+        settings.google_health_client_id = orig_id
+        settings.google_health_client_secret = orig_secret
+
+
+

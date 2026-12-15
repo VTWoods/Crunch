@@ -42,6 +42,7 @@ class ProfileUpdate(BaseModel):
     available_equipment: list[str] = Field(default_factory=lambda: ["bodyweight"])
     unit_system: UnitSystem = "imperial"
     custom_calorie_target: int | None = Field(default=None, ge=1000, le=6000)
+    step_goal: int = Field(default=8000, ge=1000, le=50000)
 
 
 class ProfileResponse(BaseModel):
@@ -57,6 +58,7 @@ class ProfileResponse(BaseModel):
     available_equipment: list[str]
     unit_system: UnitSystem
     custom_calorie_target: int | None
+    step_goal: int
     targets: CalorieTargets
 
 
@@ -285,6 +287,47 @@ class HistoryDay(BaseModel):
     workouts_total: int
 
 
+class DailyHealthMetricResponse(BaseModel):
+    metric_date: str
+    steps: int | None = None
+    avg_heart_rate: int | None = None
+    min_heart_rate: int | None = None
+    max_heart_rate: int | None = None
+    resting_heart_rate: int | None = None
+    source: str
+    synced_at: str | None = None
+
+
+class DailyHealthMetricUpsert(BaseModel):
+    metric_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    steps: int | None = Field(default=None, ge=0, le=200000)
+    avg_heart_rate: int | None = Field(default=None, ge=25, le=240)
+    min_heart_rate: int | None = Field(default=None, ge=25, le=240)
+    max_heart_rate: int | None = Field(default=None, ge=25, le=240)
+    resting_heart_rate: int | None = Field(default=None, ge=25, le=200)
+
+
+class GoogleHealthStatusResponse(BaseModel):
+    configured: bool
+    connected: bool
+    redirect_uri: str
+    scopes: list[str]
+    last_synced_at: str | None = None
+    last_sync_error: str | None = None
+
+
+class GoogleHealthAuthUrlResponse(BaseModel):
+    auth_url: str
+    redirect_uri: str
+
+
+class GoogleHealthSyncResponse(BaseModel):
+    synced_days: int
+    last_synced_at: str | None = None
+    last_sync_error: str | None = None
+    metrics: list[DailyHealthMetricResponse]
+
+
 class DashboardResponse(BaseModel):
     today: str
     week_start: str
@@ -294,3 +337,6 @@ class DashboardResponse(BaseModel):
     weekly_summary: dict
     history_7d: list[HistoryDay]
     gemini_configured: bool
+    google_health: GoogleHealthStatusResponse
+    today_health: DailyHealthMetricResponse | None = None
+    health_metrics_7d: list[DailyHealthMetricResponse] = Field(default_factory=list)

@@ -34,6 +34,7 @@ export interface Profile {
   available_equipment: string[];
   unit_system: UnitSystem;
   custom_calorie_target: number | null;
+  step_goal: number;
   targets: CalorieTargets;
 }
 
@@ -177,6 +178,26 @@ export interface HistoryDay {
   workouts_total: number;
 }
 
+export interface DailyHealthMetric {
+  metric_date: string;
+  steps: number | null;
+  avg_heart_rate: number | null;
+  min_heart_rate: number | null;
+  max_heart_rate: number | null;
+  resting_heart_rate: number | null;
+  source: string;
+  synced_at: string | null;
+}
+
+export interface GoogleHealthStatus {
+  configured: boolean;
+  connected: boolean;
+  redirect_uri: string;
+  scopes: string[];
+  last_synced_at: string | null;
+  last_sync_error: string | null;
+}
+
 export interface DashboardData {
   today: string;
   week_start: string;
@@ -192,4 +213,7 @@ export interface DashboardData {
   };
   history_7d: HistoryDay[];
   gemini_configured: boolean;
+  google_health: GoogleHealthStatus;
+  today_health: DailyHealthMetric | null;
+  health_metrics_7d: DailyHealthMetric[];
 }

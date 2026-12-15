@@ -56,6 +56,23 @@ export default function App() {
   const [weightEntries, setWeightEntries] = useState<WeightEntry[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [oauthNotice, setOauthNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const gh = params.get("google_health");
+    if (gh === "connected") {
+      setOauthNotice({ kind: "ok", text: "Google Health connected and synced!" });
+      window.history.replaceState({}, "", window.location.pathname);
+    } else if (gh === "error") {
+      const reason = params.get("reason") || "authorization failed";
+      setOauthNotice({ kind: "error", text: `Google Health connection error: ${reason}` });
+      setActiveTab("settings");
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   const loadAll = useCallback(async () => {
     try {
@@ -281,6 +298,24 @@ export default function App() {
               </div>
             ) : (
               <>
+                {oauthNotice && (
+                  <div
+                    className={`mb-5 rounded-2xl border px-4 py-3 text-xs flex items-center justify-between gap-3 ${
+                      oauthNotice.kind === "ok"
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                        : "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                    }`}
+                  >
+                    <span>{oauthNotice.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setOauthNotice(null)}
+                      className="text-slate-300 hover:text-white font-semibold cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
                 {activeTab === "today" && dashboard && (
                   <DashboardView
                     data={dashboard}
@@ -314,6 +349,7 @@ export default function App() {
                 {activeTab === "settings" && dashboard && (
                   <ProfileView
                     profile={dashboard.profile}
+                    googleHealth={dashboard.google_health}
                     weightEntries={weightEntries}
                     onRefresh={loadAll}
                     onBack={() => navigateTo(previousTab)}

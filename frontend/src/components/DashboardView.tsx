@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { DashboardData, ScheduledWorkout, WeightEntry } from "../types";
 import { CalorieRing } from "./CalorieRing";
+import { HealthMetricsCard } from "./HealthMetricsCard";
 import { WeightTrendCard } from "./WeightTrendCard";
 
 interface DashboardViewProps {
@@ -96,6 +97,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         carbsTarget={profile.targets.carbs_g}
         fat={daily_meals.total_fat_g}
         fatTarget={profile.targets.fat_g}
+      />
+
+      {/* Watch Steps & Heart Rate (Google Health) */}
+      <HealthMetricsCard
+        status={data.google_health}
+        todayMetric={data.today_health}
+        metrics7d={data.health_metrics_7d}
+        stepGoal={profile.step_goal}
+        onSynced={onRefresh}
+        onOpenSettings={() => onNavigate("settings")}
       />
 
       {/* Weight Progress Graph & Quick Logger */}

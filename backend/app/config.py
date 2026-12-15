@@ -27,6 +27,10 @@ class Settings:
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip()
         self.gemini_model = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.5-flash-lite"
 
+        self.google_health_client_id = os.getenv("GOOGLE_HEALTH_CLIENT_ID", "").strip()
+        self.google_health_client_secret = os.getenv("GOOGLE_HEALTH_CLIENT_SECRET", "").strip()
+        self.google_health_redirect_uri = os.getenv("GOOGLE_HEALTH_REDIRECT_URI", "").strip()
+
         default_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
         raw_dist = os.getenv("FRONTEND_DIST_DIR", "").strip()
         self.frontend_dist_dir = Path(raw_dist or str(default_dist)).resolve()

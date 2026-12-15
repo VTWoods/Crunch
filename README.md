@@ -59,6 +59,17 @@ The app runs on port `8000` (health check at `GET /api/health`). Place behind a 
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model used for food photos (e.g. `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-4-hydrogen`) |
 | `CRUNCH_DATA_DIR` | `/data` | Directory where `crunch.db` and `uploads/` are stored |
 | `DATABASE_URL` | `sqlite:///$CRUNCH_DATA_DIR/crunch.db` | Optional SQLAlchemy DB URL override |
+| `GOOGLE_HEALTH_CLIENT_ID` | *(empty)* | Google Cloud OAuth 2.0 Client ID for Google Health API steps & heart rate sync |
+| `GOOGLE_HEALTH_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Client Secret |
+| `GOOGLE_HEALTH_REDIRECT_URI` | *(auto)* | Optional OAuth callback override (defaults to `https://<host>/api/google-health/callback`) |
+
+## Google Health API Setup (Steps & Heart Rate)
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project and enable **Google Health API** (`health.googleapis.com`).
+2. Configure **OAuth consent screen** as **External** in **Testing** mode and add your Google account under **Test users** (personal-use testing avoids public app verification).
+3. Create an **OAuth client ID** of type **Web application** and add your authorized redirect URI (shown with a one-click Copy button in Crunch **Settings**), e.g.:
+   `https://<your-domain>/api/google-health/callback`
+4. Add `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET` to your `.env` file, restart the container, and click **Connect Google Health** in **Settings**.
 
 ## Local Development
 

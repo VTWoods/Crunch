@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Check, Scale, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Copy, RefreshCw, Scale, Sparkles, Trash2, Unplug, Watch } from "lucide-react";
 import { api, localIsoDate } from "../api";
 import type {
   ActivityLevel,
   FitnessLevel,
+  GoogleHealthStatus,
   Profile,
   SexType,
   UnitSystem,
@@ -12,6 +13,7 @@ import type {
 
 interface ProfileViewProps {
   profile: Profile;
+  googleHealth: GoogleHealthStatus;
   weightEntries: WeightEntry[];
   onRefresh: () => Promise<void>;
   onBack?: () => void;
@@ -37,6 +39,7 @@ function cmToFeetInches(cm: number): { feet: number; inches: number } {
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
+  googleHealth,
   weightEntries,
   onRefresh,
   onBack,
@@ -65,10 +68,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [customCalories, setCustomCalories] = useState<string>(
     profile.custom_calorie_target ? String(profile.custom_calorie_target) : ""
   );
+  const [stepGoal, setStepGoal] = useState<number>(profile.step_goal ?? 8000);
 
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Google Health controls
+  const [ghBusy, setGhBusy] = useState(false);
+  const [ghError, setGhError] = useState<string | null>(null);
+  const [copiedUri, setCopiedUri] = useState(false);
 
   // Weight check-in form
   const [checkinWeight, setCheckinWeight] = useState(weightInput);
@@ -99,6 +108,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setFitnessLevel(profile.fitness_level);
     setEquipment(profile.available_equipment);
     setCustomCalories(profile.custom_calorie_target ? String(profile.custom_calorie_target) : "");
+    setStepGoal(profile.step_goal ?? 8000);
   }, [profile]);
 
   const switchUnit = (next: UnitSystem) => {
@@ -155,6 +165,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         available_equipment: equipment,
         unit_system: unit,
         custom_calorie_target: customCalories.trim() ? parseInt(customCalories, 10) : null,
+        step_goal: Math.max(1000, Math.min(50000, Number(stepGoal) || 8000)),
       });
       await onRefresh();
       setSavedBanner(true);
@@ -178,6 +189,54 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     });
     setCheckinNote("");
     await onRefresh();
+  };
+
+  const handleConnectGoogleHealth = async () => {
+    setGhBusy(true);
+    setGhError(null);
+    try {
+      const { auth_url } = await api.getGoogleHealthAuthUrl();
+      window.location.href = auth_url;
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : "Could not start Google Health sign-in.");
+      setGhBusy(false);
+    }
+  };
+
+  const handleSyncGoogleHealth = async () => {
+    setGhBusy(true);
+    setGhError(null);
+    try {
+      await api.syncGoogleHealth(7);
+      await onRefresh();
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : "Sync failed.");
+    } finally {
+      setGhBusy(false);
+    }
+  };
+
+  const handleDisconnectGoogleHealth = async () => {
+    setGhBusy(true);
+    setGhError(null);
+    try {
+      await api.disconnectGoogleHealth();
+      await onRefresh();
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : "Disconnect failed.");
+    } finally {
+      setGhBusy(false);
+    }
+  };
+
+  const handleCopyRedirectUri = async () => {
+    try {
+      await navigator.clipboard.writeText(googleHealth.redirect_uri);
+      setCopiedUri(true);
+      window.setTimeout(() => setCopiedUri(false), 2000);
+    } catch {
+      // ignore clipboard errors on insecure contexts
+    }
   };
 
   const { targets } = profile;
@@ -439,18 +498,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
-        <label className="block space-y-1 max-w-xs">
-          <span className="text-xs text-slate-400">Optional Custom Calorie Override (leave blank for auto)</span>
-          <input
-            type="number"
-            min={1000}
-            max={6000}
-            value={customCalories}
-            onChange={(e) => setCustomCalories(e.target.value)}
-            placeholder="Auto-calculated"
-            className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white"
-          />
-        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl">
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">
+              Optional Custom Calorie Override (blank = auto)
+            </span>
+            <input
+              type="number"
+              min={1000}
+              max={6000}
+              value={customCalories}
+              onChange={(e) => setCustomCalories(e.target.value)}
+              placeholder="Auto-calculated"
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs text-slate-400">Daily Step Goal</span>
+            <input
+              type="number"
+              min={1000}
+              max={50000}
+              step={500}
+              value={stepGoal}
+              onChange={(e) => setStepGoal(Number(e.target.value))}
+              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white"
+            />
+          </label>
+        </div>
 
         {error && (
           <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
@@ -477,6 +552,108 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </button>
         </div>
       </form>
+
+      {/* Google Health Watch Sync */}
+      <section className="glass-card rounded-3xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-white flex items-center gap-2">
+              <Watch className="w-4 h-4 text-cyan-400" />
+              Google Health Watch Sync
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Connect via Google Cloud OAuth 2.0 to import daily steps, average/min–max heart rate,
+              and resting heart rate
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
+              googleHealth.connected
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                : googleHealth.configured
+                ? "bg-sky-500/20 text-sky-300 border border-sky-500/30"
+                : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+            }`}
+          >
+            {googleHealth.connected
+              ? "Connected"
+              : googleHealth.configured
+              ? "Ready to connect"
+              : "Needs OAuth env vars"}
+          </span>
+        </div>
+
+        <div className="rounded-2xl bg-slate-950/75 border border-slate-800 p-3.5 space-y-2 text-xs">
+          <div className="text-slate-400">Authorized Redirect URI (add to Google Cloud OAuth Client):</div>
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-900 border border-slate-800 px-3 py-2">
+            <code className="text-[11px] text-cyan-300 truncate font-mono">
+              {googleHealth.redirect_uri}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyRedirectUri}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-200 flex-shrink-0 cursor-pointer"
+            >
+              {copiedUri ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              {copiedUri ? "Copied" : "Copy"}
+            </button>
+          </div>
+          {!googleHealth.configured && (
+            <p className="text-amber-300/90 leading-relaxed pt-1">
+              Set <code className="font-mono">GOOGLE_HEALTH_CLIENT_ID</code> and{" "}
+              <code className="font-mono">GOOGLE_HEALTH_CLIENT_SECRET</code> in{" "}
+              <code className="font-mono">/srv/crunch/.env</code> and restart Crunch, then click{" "}
+              <strong>Connect Google Health</strong> below.
+            </p>
+          )}
+        </div>
+
+        {(ghError || googleHealth.last_sync_error) && (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            {ghError || googleHealth.last_sync_error}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {googleHealth.connected ? (
+            <>
+              <button
+                type="button"
+                disabled={ghBusy}
+                onClick={handleSyncGoogleHealth}
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-400 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:brightness-110 transition cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${ghBusy ? "animate-spin" : ""}`} />
+                {ghBusy ? "Syncing..." : "Sync Last 7 Days"}
+              </button>
+              <button
+                type="button"
+                disabled={ghBusy}
+                onClick={handleDisconnectGoogleHealth}
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-slate-900 hover:bg-rose-500/15 border border-slate-800 hover:border-rose-500/35 px-4 py-2.5 text-xs font-semibold text-slate-300 hover:text-rose-300 transition cursor-pointer"
+              >
+                <Unplug className="w-3.5 h-3.5" />
+                Disconnect
+              </button>
+              {googleHealth.last_synced_at && (
+                <span className="text-xs text-slate-400">
+                  Last synced: {new Date(googleHealth.last_synced_at).toLocaleString()}
+                </span>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={ghBusy || !googleHealth.configured}
+              onClick={handleConnectGoogleHealth}
+              className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-400 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/15 hover:brightness-110 disabled:opacity-45 transition cursor-pointer"
+            >
+              <Watch className="w-4 h-4" />
+              {ghBusy ? "Redirecting to Google..." : "Connect Google Health"}
+            </button>
+          )}
+        </div>
+      </section>
 
       {/* Weight Check-In Log */}
       <section className="glass-card rounded-3xl p-5 space-y-4">
