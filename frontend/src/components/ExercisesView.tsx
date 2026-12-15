@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Check, Dumbbell, Flame, Link2, Plus, Search, Trash2, Youtube } from "lucide-react";
+import { Check, Dumbbell, Flame, Link2, Plus, Search, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { Exercise, ExerciseCategory, FitnessLevel, PrescriptionType } from "../types";
 
@@ -430,15 +430,14 @@ export const ExercisesView: React.FC<ExercisesViewProps> = ({ exercises, onRefre
                   ? `${ex.base_amount} min`
                   : `${ex.base_sets} × ${ex.base_amount} ${ex.unit_label}`}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <a
                   href={ex.youtube_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 px-2 py-1 text-[11px] font-semibold text-rose-300 transition"
+                  className="text-sky-400 hover:text-sky-300 font-medium underline-offset-2 hover:underline"
                 >
-                  <Youtube className="w-3.5 h-3.5" />
-                  Watch Form
+                  How-to ↗
                 </a>
                 <button
                   type="button"

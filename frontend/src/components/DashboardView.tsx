@@ -9,7 +9,6 @@ import {
   Timer,
   Utensils,
   Calendar,
-  Youtube,
 } from "lucide-react";
 import type { DashboardData, ScheduledWorkout, WeightEntry } from "../types";
 import { CalorieRing } from "./CalorieRing";
@@ -236,37 +235,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             {w.prescription_text}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400 mt-0.5">
                           <span className="capitalize">{w.category}</span>
                           <span>•</span>
                           <span>{w.estimated_minutes} min</span>
                           <span>•</span>
                           <span>~{w.estimated_calories} kcal</span>
+                          <span>•</span>
+                          <a
+                            href={w.youtube_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-sky-400 hover:text-sky-300 font-medium underline-offset-2 hover:underline"
+                          >
+                            How-to ↗
+                          </a>
                         </div>
                       </button>
-                      <a
-                        href={w.youtube_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={`Watch how to do ${w.exercise_name} on YouTube`}
-                        className="flex-shrink-0 inline-flex items-center gap-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 transition"
-                      >
-                        <Youtube className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Form</span>
-                      </a>
                     </div>
-                    {isExpanded && (
-                      <div className="px-12 pb-3 space-y-1.5 text-xs text-slate-300 leading-relaxed">
-                        {w.instructions && <p>{w.instructions}</p>}
-                        <a
-                          href={w.youtube_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-rose-300 hover:text-rose-200 font-medium"
-                        >
-                          <Youtube className="w-3.5 h-3.5" />
-                          Watch {w.exercise_name} tutorial on YouTube ↗
-                        </a>
+                    {isExpanded && w.instructions && (
+                      <div className="px-12 pb-3 text-xs text-slate-300 leading-relaxed">
+                        {w.instructions}
                       </div>
                     )}
                   </li>
