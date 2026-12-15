@@ -33,6 +33,9 @@ class Settings:
         self.google_health_client_id = os.getenv("GOOGLE_HEALTH_CLIENT_ID", "").strip()
         self.google_health_client_secret = os.getenv("GOOGLE_HEALTH_CLIENT_SECRET", "").strip()
         self.google_health_redirect_uri = os.getenv("GOOGLE_HEALTH_REDIRECT_URI", "").strip()
+        self.google_health_sync_interval_minutes = max(
+            0, int(os.getenv("GOOGLE_HEALTH_SYNC_INTERVAL_MINUTES", "60").strip() or "60")
+        )
 
         default_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
         raw_dist = os.getenv("FRONTEND_DIST_DIR", "").strip()

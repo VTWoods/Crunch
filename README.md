@@ -63,6 +63,7 @@ The app runs on port `8000` (health check at `GET /api/health`). Place behind a 
 | `GOOGLE_HEALTH_CLIENT_ID` | *(empty)* | Google Cloud OAuth 2.0 Client ID for Google Health API steps & heart rate sync |
 | `GOOGLE_HEALTH_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Client Secret |
 | `GOOGLE_HEALTH_REDIRECT_URI` | *(auto)* | Optional OAuth callback override (defaults to `https://<host>/api/google-health/callback`) |
+| `GOOGLE_HEALTH_SYNC_INTERVAL_MINUTES` | `60` | Background watch sync interval in minutes (`0` disables auto-sync) |
 
 ## Google Health API Setup (Steps & Heart Rate)
 

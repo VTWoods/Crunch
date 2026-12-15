@@ -67,7 +67,7 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
             {status.connected
-              ? formatSyncTime(status.last_synced_at)
+              ? `${formatSyncTime(status.last_synced_at)} • Auto-syncs hourly`
               : "Connect Google Health to pull steps & heart rate from your watch"}
           </p>
         </div>

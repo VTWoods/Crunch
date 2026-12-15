@@ -410,6 +410,45 @@ async def _photo_cleanup_loop() -> None:
             logger.exception("Error during scheduled meal photo cleanup.")
 
 
+def _run_scheduled_google_health_sync(interval_min: int) -> int | None:
+    if not is_google_health_configured():
+        return None
+    with SessionLocal() as db:
+        conn = db.get(GoogleHealthConnection, 1)
+        if conn is None:
+            return None
+        last = conn.last_synced_at
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
+        stale = (
+            last is None
+            or (datetime.now(UTC) - last) >= timedelta(minutes=max(1, interval_min - 1))
+        )
+        if not stale:
+            return None
+        rows = sync_google_health(db, days=2)
+        return len(rows)
+
+
+async def _google_health_sync_loop() -> None:
+    """Automatically sync connected Google Health watch data on a fixed interval (default: hourly)."""
+    interval_min = settings.google_health_sync_interval_minutes
+    if interval_min <= 0:
+        return
+
+    # Brief startup delay, then sync immediately if connected and stale
+    await asyncio.sleep(5)
+    while True:
+        try:
+            synced = await asyncio.to_thread(_run_scheduled_google_health_sync, interval_min)
+            if synced is not None:
+                logger.info("Auto-synced Google Health watch data (%d day(s)).", synced)
+        except Exception:
+            logger.exception("Error during scheduled Google Health sync.")
+
+        await asyncio.sleep(interval_min * 60)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
@@ -428,12 +467,14 @@ async def lifespan(_app: FastAPI):
             logger.info("Startup cleanup removed %d expired meal photo(s).", removed)
 
     cleanup_task = asyncio.create_task(_photo_cleanup_loop())
+    health_sync_task = asyncio.create_task(_google_health_sync_loop())
     try:
         yield
     finally:
-        cleanup_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await cleanup_task
+        for task in (cleanup_task, health_sync_task):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(
