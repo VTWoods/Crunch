@@ -178,23 +178,42 @@ def _civil_date_obj(d: date) -> dict[str, Any]:
     }
 
 
+def _extract_points(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    for key in ("rollupDataPoints", "dailyRollUps", "dailyRollUpDataPoints", "dataPoints"):
+        pts = payload.get(key)
+        if isinstance(pts, list):
+            return pts
+    return []
+
+
 def _extract_date_str(point: dict[str, Any]) -> str | None:
-    # Handle CivilTimeInterval range.start = {"date": {"year", "month", "day"}} or flat date dict
+    # Handle civilStartTime, start, range.start, interval.start, date, and nested date dicts
     rng = point.get("range") or point.get("interval") or {}
-    rhr = point.get("dailyRestingHeartRate") if isinstance(point.get("dailyRestingHeartRate"), dict) else {}
-    start = rng.get("start") or point.get("date") or rhr.get("date")
-    if isinstance(start, dict):
-        date_part = start.get("date") if isinstance(start.get("date"), dict) else start
-        if all(k in date_part for k in ("year", "month", "day")):
-            return (
-                f"{int(date_part['year']):04d}-"
-                f"{int(date_part['month']):02d}-"
-                f"{int(date_part['day']):02d}"
-            )
+    rhr = (
+        point.get("dailyRestingHeartRate")
+        if isinstance(point.get("dailyRestingHeartRate"), dict)
+        else {}
+    )
+    candidates = [
+        point.get("civilStartTime"),
+        point.get("start"),
+        rng.get("start") if isinstance(rng, dict) else None,
+        point.get("date"),
+        rhr.get("date"),
+    ]
+    for start in candidates:
+        if isinstance(start, dict):
+            date_part = start.get("date") if isinstance(start.get("date"), dict) else start
+            if all(k in date_part for k in ("year", "month", "day")):
+                return (
+                    f"{int(date_part['year']):04d}-"
+                    f"{int(date_part['month']):02d}-"
+                    f"{int(date_part['day']):02d}"
+                )
 
     for candidate in (
-        rng.get("startTime"),
         point.get("startTime"),
+        rng.get("startTime") if isinstance(rng, dict) else None,
         point.get("civilDate"),
         point.get("date"),
     ):
@@ -214,21 +233,17 @@ def _to_int(val: Any) -> int | None:
 
 def _parse_steps_rollup(payload: dict[str, Any]) -> dict[str, int]:
     results: dict[str, int] = {}
-    points = payload.get("dailyRollUpDataPoints") or payload.get("dataPoints") or []
-    for pt in points:
+    for pt in _extract_points(payload):
         d_str = _extract_date_str(pt)
         if not d_str:
             continue
         steps_obj = pt.get("steps") or pt.get("stepsRollupValue") or {}
-        count = _to_int(
-            steps_obj.get("countSum")
-            if isinstance(steps_obj, dict) and "countSum" in steps_obj
-            else (
-                steps_obj.get("count")
-                if isinstance(steps_obj, dict)
-                else None
-            )
-        )
+        if not isinstance(steps_obj, dict):
+            continue
+        raw = steps_obj.get("countSum")
+        if raw is None:
+            raw = steps_obj.get("count")
+        count = _to_int(raw)
         if count is not None:
             results[d_str] = count
     return results
@@ -236,17 +251,29 @@ def _parse_steps_rollup(payload: dict[str, Any]) -> dict[str, int]:
 
 def _parse_heart_rate_rollup(payload: dict[str, Any]) -> dict[str, dict[str, int | None]]:
     results: dict[str, dict[str, int | None]] = {}
-    points = payload.get("dailyRollUpDataPoints") or payload.get("dataPoints") or []
-    for pt in points:
+    for pt in _extract_points(payload):
         d_str = _extract_date_str(pt)
         if not d_str:
             continue
         hr_obj = pt.get("heartRate") or pt.get("heartRateRollupValue") or {}
         if not isinstance(hr_obj, dict):
             continue
-        avg_bpm = _to_int(hr_obj.get("averageBpm") or hr_obj.get("beatsPerMinuteAvg"))
-        min_bpm = _to_int(hr_obj.get("minBpm") or hr_obj.get("beatsPerMinuteMin"))
-        max_bpm = _to_int(hr_obj.get("maxBpm") or hr_obj.get("beatsPerMinuteMax"))
+        avg_bpm = _to_int(
+            hr_obj.get("averageBpm")
+            or hr_obj.get("avgBpm")
+            or hr_obj.get("beatsPerMinuteAvg")
+            or hr_obj.get("beatsPerMinuteAverage")
+        )
+        min_bpm = _to_int(
+            hr_obj.get("minBpm")
+            or hr_obj.get("beatsPerMinuteMin")
+            or hr_obj.get("beatsPerMinuteMinimum")
+        )
+        max_bpm = _to_int(
+            hr_obj.get("maxBpm")
+            or hr_obj.get("beatsPerMinuteMax")
+            or hr_obj.get("beatsPerMinuteMaximum")
+        )
         if avg_bpm is not None or min_bpm is not None or max_bpm is not None:
             results[d_str] = {
                 "avg_heart_rate": avg_bpm,
@@ -256,10 +283,28 @@ def _parse_heart_rate_rollup(payload: dict[str, Any]) -> dict[str, dict[str, int
     return results
 
 
+def _parse_total_calories_rollup(payload: dict[str, Any]) -> dict[str, int]:
+    results: dict[str, int] = {}
+    for pt in _extract_points(payload):
+        d_str = _extract_date_str(pt)
+        if not d_str:
+            continue
+        cal_obj = pt.get("totalCalories") or pt.get("totalCaloriesRollupValue") or {}
+        if not isinstance(cal_obj, dict):
+            continue
+        kcal = _to_int(
+            cal_obj.get("kcalSum")
+            if "kcalSum" in cal_obj
+            else (cal_obj.get("caloriesSum") or cal_obj.get("kcal") or cal_obj.get("value"))
+        )
+        if kcal is not None:
+            results[d_str] = kcal
+    return results
+
+
 def _parse_resting_heart_rate(payload: dict[str, Any]) -> dict[str, int]:
     results: dict[str, int] = {}
-    points = payload.get("dataPoints") or payload.get("dailyRollUpDataPoints") or []
-    for pt in points:
+    for pt in _extract_points(payload):
         d_str = _extract_date_str(pt)
         if not d_str:
             continue
@@ -269,6 +314,53 @@ def _parse_resting_heart_rate(payload: dict[str, Any]) -> dict[str, int]:
             if bpm is not None:
                 results[d_str] = bpm
     return results
+
+
+def estimate_daily_burn(
+    metric: DailyHealthMetric,
+    weight_kg: float,
+    height_cm: float,
+    bmr: int,
+    now_local: datetime | None = None,
+) -> tuple[int | None, int | None, str]:
+    """Return (estimated_active_calories, estimated_total_calories, source) from watch data."""
+    now_dt = now_local or datetime.now()
+    today_iso = now_dt.date().isoformat()
+    if metric.metric_date == today_iso:
+        elapsed_hours = max(0.5, now_dt.hour + (now_dt.minute / 60.0))
+        elapsed_bmr = round(bmr * (elapsed_hours / 24.0))
+    else:
+        elapsed_bmr = bmr
+
+    # 1. Best source: direct total-calories from Google Health / watch (includes BMR + HR/activity)
+    if metric.calories_burned is not None and metric.calories_burned > 0:
+        active = max(0, metric.calories_burned - elapsed_bmr)
+        return active, metric.calories_burned, "watch_total"
+
+    # 2. Fallback: estimate active calories from watch steps + heart rate + user physique
+    if metric.steps is not None and metric.steps > 0:
+        # Stride length ~ 0.415 * height; walking net cost ~ 0.72 kcal / kg / km
+        stride_km = (max(120.0, height_cm) * 0.415) / 100000.0
+        active_kcal = metric.steps * stride_km * max(35.0, weight_kg) * 0.72
+
+        # Apply modest HR elevation adjustment when watch reports avg HR above resting HR
+        if (
+            metric.avg_heart_rate is not None
+            and metric.resting_heart_rate is not None
+            and metric.avg_heart_rate > metric.resting_heart_rate + 8
+        ):
+            hr_delta = metric.avg_heart_rate - metric.resting_heart_rate
+            hr_boost = min(1.25, 1.0 + max(0.0, (hr_delta - 8) * 0.008))
+            active_kcal *= hr_boost
+
+        active_int = round(active_kcal)
+        return active_int, elapsed_bmr + active_int, "steps_and_hr"
+
+    # 3. If only resting/average HR exists for today, still show elapsed basal estimate if HR exists
+    if metric.avg_heart_rate is not None or metric.resting_heart_rate is not None:
+        return 0, elapsed_bmr, "basal_only"
+
+    return None, None, "none"
 
 
 def sync_google_health(db: Session, days: int = 7) -> list[DailyHealthMetric]:
@@ -299,6 +391,7 @@ def sync_google_health(db: Session, days: int = 7) -> list[DailyHealthMetric]:
     steps_by_date: dict[str, int] = {}
     hr_by_date: dict[str, dict[str, int | None]] = {}
     rhr_by_date: dict[str, int] = {}
+    calories_by_date: dict[str, int] = {}
     warnings: list[str] = []
 
     try:
@@ -329,7 +422,16 @@ def sync_google_health(db: Session, days: int = 7) -> list[DailyHealthMetric]:
             else:
                 warnings.append(f"Heart rate API returned {hr_res.status_code}: {hr_res.text[:160]}")
 
-            # 3. Daily resting heart rate (best-effort)
+            # 3. Total calories dailyRollUp (best-effort)
+            cal_res = client.post(
+                f"{HEALTH_API_BASE}/users/me/dataTypes/total-calories/dataPoints:dailyRollUp",
+                headers=headers,
+                json=rollup_body,
+            )
+            if cal_res.status_code == 200:
+                calories_by_date = _parse_total_calories_rollup(cal_res.json())
+
+            # 4. Daily resting heart rate (best-effort)
             rhr_res = client.get(
                 f"{HEALTH_API_BASE}/users/me/dataTypes/daily-resting-heart-rate/dataPoints",
                 headers=headers,
@@ -342,7 +444,9 @@ def sync_google_health(db: Session, days: int = 7) -> list[DailyHealthMetric]:
         db.commit()
         raise HTTPException(status_code=502, detail=conn.last_sync_error) from exc
 
-    all_dates = sorted(set(steps_by_date) | set(hr_by_date) | set(rhr_by_date))
+    all_dates = sorted(
+        set(steps_by_date) | set(hr_by_date) | set(rhr_by_date) | set(calories_by_date)
+    )
     now = datetime.now(UTC)
     upserted: list[DailyHealthMetric] = []
 
@@ -359,6 +463,8 @@ def sync_google_health(db: Session, days: int = 7) -> list[DailyHealthMetric]:
             row.max_heart_rate = hr_by_date[d_str]["max_heart_rate"]
         if d_str in rhr_by_date:
             row.resting_heart_rate = rhr_by_date[d_str]
+        if d_str in calories_by_date:
+            row.calories_burned = calories_by_date[d_str]
         row.source = "google_health"
         row.synced_at = now
         upserted.append(row)

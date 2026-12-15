@@ -296,12 +296,10 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
                     return _FakeResponse(
                         200,
                         {
-                            "dailyRollUpDataPoints": [
+                            "rollupDataPoints": [
                                 {
-                                    "range": {
-                                        "start": {
-                                            "date": {"year": 2026, "month": 12, "day": 15}
-                                        }
+                                    "civilStartTime": {
+                                        "date": {"year": 2026, "month": 12, "day": 15}
                                     },
                                     "steps": {"countSum": "9432"},
                                 }
@@ -312,14 +310,26 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
                     return _FakeResponse(
                         200,
                         {
-                            "dailyRollUpDataPoints": [
+                            "rollupDataPoints": [
                                 {
-                                    "range": {
-                                        "start": {
-                                            "date": {"year": 2026, "month": 12, "day": 15}
-                                        }
+                                    "civilStartTime": {
+                                        "date": {"year": 2026, "month": 12, "day": 15}
                                     },
                                     "heartRate": {"averageBpm": 72, "minBpm": 54, "maxBpm": 146},
+                                }
+                            ]
+                        },
+                    )
+                if "/total-calories/dataPoints:dailyRollUp" in url:
+                    return _FakeResponse(
+                        200,
+                        {
+                            "rollupDataPoints": [
+                                {
+                                    "civilStartTime": {
+                                        "date": {"year": 2026, "month": 12, "day": 15}
+                                    },
+                                    "totalCalories": {"kcalSum": 2480.4},
                                 }
                             ]
                         },
@@ -357,6 +367,10 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
         assert dash["today_health"]["min_heart_rate"] == 54
         assert dash["today_health"]["max_heart_rate"] == 146
         assert dash["today_health"]["resting_heart_rate"] == 58
+        assert dash["today_health"]["watch_calories_burned"] == 2480
+        assert dash["today_health"]["estimated_total_calories"] == 2480
+        assert dash["today_health"]["estimated_active_calories"] > 0
+        assert dash["today_health"]["burn_estimate_source"] == "watch_total"
 
         disc = client.delete("/api/google-health/disconnect")
         assert disc.status_code == 200

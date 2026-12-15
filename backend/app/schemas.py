@@ -294,6 +294,10 @@ class DailyHealthMetricResponse(BaseModel):
     min_heart_rate: int | None = None
     max_heart_rate: int | None = None
     resting_heart_rate: int | None = None
+    watch_calories_burned: int | None = None
+    estimated_active_calories: int | None = None
+    estimated_total_calories: int | None = None
+    burn_estimate_source: str = "none"
     source: str
     synced_at: str | None = None
 
@@ -305,6 +309,7 @@ class DailyHealthMetricUpsert(BaseModel):
     min_heart_rate: int | None = Field(default=None, ge=25, le=240)
     max_heart_rate: int | None = Field(default=None, ge=25, le=240)
     resting_heart_rate: int | None = Field(default=None, ge=25, le=200)
+    calories_burned: int | None = Field(default=None, ge=0, le=25000)
 
 
 class GoogleHealthStatusResponse(BaseModel):

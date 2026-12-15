@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Footprints, Heart, RefreshCw, Watch } from "lucide-react";
+import { Flame, Footprints, Heart, RefreshCw, Watch } from "lucide-react";
 import { api } from "../api";
 import type { DailyHealthMetric, GoogleHealthStatus } from "../types";
 
@@ -37,6 +37,9 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
   const minHr = todayMetric?.min_heart_rate ?? null;
   const maxHr = todayMetric?.max_heart_rate ?? null;
   const rhr = todayMetric?.resting_heart_rate ?? null;
+  const estTotalBurn = todayMetric?.estimated_total_calories ?? null;
+  const estActiveBurn = todayMetric?.estimated_active_calories ?? null;
+  const burnSource = todayMetric?.burn_estimate_source ?? "none";
 
   const hasAny7dSteps = metrics7d.some((m) => (m.steps ?? 0) > 0);
   const max7dSteps = Math.max(stepGoal, ...metrics7d.map((m) => m.steps ?? 0), 1);
@@ -96,8 +99,8 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
         </div>
       )}
 
-      {/* Steps + Heart Rate Side-by-Side */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      {/* Steps + Heart Rate + Watch Burn */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {/* Steps Tile */}
         <div className="rounded-2xl bg-slate-900/75 border border-slate-800/90 p-4 space-y-2.5">
           <div className="flex items-center justify-between">
@@ -134,7 +137,7 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
             </span>
             {rhr !== null && (
               <span className="rounded-full bg-rose-500/15 border border-rose-500/25 px-2 py-0.5 text-[11px] font-semibold text-rose-300">
-                Resting {rhr} bpm
+                Resting {rhr}
               </span>
             )}
           </div>
@@ -150,8 +153,38 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
             {minHr !== null && maxHr !== null
               ? `Range today: ${minHr} – ${maxHr} bpm`
               : status.connected
-              ? "No heart rate samples synced for today yet"
-              : "Syncs daily avg, min–max, and resting HR"}
+              ? "No heart rate samples synced yet"
+              : "Syncs avg, min–max & resting HR"}
+          </div>
+        </div>
+
+        {/* Calories Burned Today Tile */}
+        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/90 p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-400 flex items-center gap-1.5">
+              <Flame className="w-3.5 h-3.5 text-amber-400" />
+              Burned Today
+            </span>
+            {estActiveBurn !== null && estActiveBurn > 0 && (
+              <span className="rounded-full bg-amber-500/15 border border-amber-500/25 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                +{estActiveBurn.toLocaleString()} active
+              </span>
+            )}
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-white">
+              {estTotalBurn !== null ? estTotalBurn.toLocaleString() : "—"}
+            </span>
+            <span className="text-xs text-slate-400">kcal total</span>
+          </div>
+          <div className="text-xs text-slate-400">
+            {burnSource === "watch_total"
+              ? "Direct from Google Health watch burn"
+              : burnSource === "steps_and_hr"
+              ? "Estimated from steps, HR & BMR"
+              : burnSource === "basal_only"
+              ? "Elapsed resting BMR burn so far"
+              : "Sync watch to estimate daily burn"}
           </div>
         </div>
       </div>

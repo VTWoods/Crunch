@@ -185,6 +185,10 @@ export interface DailyHealthMetric {
   min_heart_rate: number | null;
   max_heart_rate: number | null;
   resting_heart_rate: number | null;
+  watch_calories_burned: number | null;
+  estimated_active_calories: number | null;
+  estimated_total_calories: number | null;
+  burn_estimate_source: string;
   source: string;
   synced_at: string | null;
 }

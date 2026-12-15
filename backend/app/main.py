@@ -63,6 +63,7 @@ from .services.google_health import (
     GOOGLE_HEALTH_SCOPES,
     build_auth_url,
     consume_oauth_state,
+    estimate_daily_burn,
     exchange_code_for_tokens,
     is_google_health_configured,
     save_connection_tokens,
@@ -330,6 +331,13 @@ def _ensure_schema_migrations() -> None:
         if "step_goal" not in prof_cols:
             conn.execute(text("ALTER TABLE user_profile ADD COLUMN step_goal INTEGER DEFAULT 8000"))
 
+        hm_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(daily_health_metrics)")).fetchall()
+        }
+        if hm_cols and "calories_burned" not in hm_cols:
+            conn.execute(text("ALTER TABLE daily_health_metrics ADD COLUMN calories_burned INTEGER"))
+
 
 def _resolve_google_redirect_uri(request: Request) -> str:
     if settings.google_health_redirect_uri:
@@ -339,7 +347,22 @@ def _resolve_google_redirect_uri(request: Request) -> str:
     return f"{proto}://{host}/api/google-health/callback"
 
 
-def _serialize_health_metric(row: DailyHealthMetric) -> DailyHealthMetricResponse:
+def _serialize_health_metric(
+    row: DailyHealthMetric,
+    profile: UserProfile | None = None,
+    bmr: int | None = None,
+) -> DailyHealthMetricResponse:
+    est_active: int | None = None
+    est_total: int | None = None
+    burn_source = "none"
+    if profile is not None:
+        resolved_bmr = bmr if bmr is not None else calculate_calorie_targets(profile).bmr
+        est_active, est_total, burn_source = estimate_daily_burn(
+            row,
+            weight_kg=profile.weight_kg,
+            height_cm=profile.height_cm,
+            bmr=resolved_bmr,
+        )
     return DailyHealthMetricResponse(
         metric_date=row.metric_date,
         steps=row.steps,
@@ -347,6 +370,10 @@ def _serialize_health_metric(row: DailyHealthMetric) -> DailyHealthMetricRespons
         min_heart_rate=row.min_heart_rate,
         max_heart_rate=row.max_heart_rate,
         resting_heart_rate=row.resting_heart_rate,
+        watch_calories_burned=row.calories_burned,
+        estimated_active_calories=est_active,
+        estimated_total_calories=est_total,
+        burn_estimate_source=burn_source,
         source=row.source,
         synced_at=row.synced_at.isoformat() if row.synced_at else None,
     )
@@ -473,7 +500,10 @@ def get_dashboard(
             .order_by(DailyHealthMetric.metric_date.asc())
         ).all()
     )
-    metrics_by_date = {m.metric_date: _serialize_health_metric(m) for m in metrics_7d}
+    metrics_by_date = {
+        m.metric_date: _serialize_health_metric(m, profile=profile, bmr=profile_resp.targets.bmr)
+        for m in metrics_7d
+    }
     today_health = metrics_by_date.get(target_iso)
     google_health_status = _build_google_health_status(db, request)
 
@@ -966,11 +996,13 @@ def google_health_sync_endpoint(
 ) -> GoogleHealthSyncResponse:
     rows = sync_google_health(db, days=days)
     conn = db.get(GoogleHealthConnection, 1)
+    profile = _get_or_init_profile(db)
+    bmr = calculate_calorie_targets(profile).bmr
     return GoogleHealthSyncResponse(
         synced_days=len(rows),
         last_synced_at=conn.last_synced_at.isoformat() if conn and conn.last_synced_at else None,
         last_sync_error=conn.last_sync_error if conn else None,
-        metrics=[_serialize_health_metric(r) for r in rows],
+        metrics=[_serialize_health_metric(r, profile=profile, bmr=bmr) for r in rows],
     )
 
 
@@ -989,6 +1021,8 @@ def list_health_metrics(
     db: Session = Depends(get_db),
 ) -> list[DailyHealthMetricResponse]:
     start_iso = (date.today() - timedelta(days=days - 1)).isoformat()
+    profile = _get_or_init_profile(db)
+    bmr = calculate_calorie_targets(profile).bmr
     rows = list(
         db.scalars(
             select(DailyHealthMetric)
@@ -996,7 +1030,7 @@ def list_health_metrics(
             .order_by(DailyHealthMetric.metric_date.asc())
         ).all()
     )
-    return [_serialize_health_metric(r) for r in rows]
+    return [_serialize_health_metric(r, profile=profile, bmr=bmr) for r in rows]
 
 
 @app.put("/api/health-metrics", response_model=DailyHealthMetricResponse)
@@ -1017,11 +1051,14 @@ def upsert_health_metric(
         row.max_heart_rate = payload.max_heart_rate
     if payload.resting_heart_rate is not None:
         row.resting_heart_rate = payload.resting_heart_rate
+    if payload.calories_burned is not None:
+        row.calories_burned = payload.calories_burned
     row.source = "manual"
     row.synced_at = datetime.now(UTC)
     db.commit()
     db.refresh(row)
-    return _serialize_health_metric(row)
+    profile = _get_or_init_profile(db)
+    return _serialize_health_metric(row, profile=profile)
 
 
 # ---------------- Static Uploads & Frontend SPA ----------------

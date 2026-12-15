@@ -90,7 +90,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <CalorieRing
         consumed={daily_meals.total_calories}
         target={daily_meals.calorie_target}
-        burned={today_schedule.completed_calories}
+        burned={Math.max(
+          today_schedule.completed_calories,
+          data.today_health?.estimated_active_calories ?? 0
+        )}
         protein={daily_meals.total_protein_g}
         proteinTarget={profile.targets.protein_g}
         carbs={daily_meals.total_carbs_g}

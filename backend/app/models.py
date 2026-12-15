@@ -157,6 +157,7 @@ class DailyHealthMetric(Base):
     min_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
     resting_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    calories_burned: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source: Mapped[str] = mapped_column(String(24), default="google_health")
     synced_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
