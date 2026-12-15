@@ -1,4 +1,5 @@
 import React from "react";
+import type { UnitSystem } from "../types";
 
 interface CalorieRingProps {
   consumed: number;
@@ -6,6 +7,9 @@ interface CalorieRingProps {
   totalBurned: number;
   projectedDailyBurn: number;
   burnFromWatch: boolean;
+  unitSystem: UnitSystem;
+  avgDeficit7d: number | null;
+  loggedDays7d: number;
   protein: number;
   proteinTarget: number;
   carbs: number;
@@ -14,12 +18,18 @@ interface CalorieRingProps {
   fatTarget: number;
 }
 
+const KCAL_PER_LB = 3500;
+const KCAL_PER_KG = 7700;
+
 export const CalorieRing: React.FC<CalorieRingProps> = ({
   consumed,
   target,
   totalBurned,
   projectedDailyBurn,
   burnFromWatch,
+  unitSystem,
+  avgDeficit7d,
+  loggedDays7d,
   protein,
   proteinTarget,
   carbs,
@@ -39,6 +49,16 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
   const maxCompare = Math.max(totalBurned, consumed, 1);
   const eatenBarPct = Math.min(100, Math.round((consumed / maxCompare) * 100));
   const burnedBarPct = Math.min(100, Math.round((totalBurned / maxCompare) * 100));
+
+  // Projected weight loss from calorie deficit (3500 kcal/lb or 7700 kcal/kg)
+  const kcalPerUnit = unitSystem === "imperial" ? KCAL_PER_LB : KCAL_PER_KG;
+  const unitLabel = unitSystem === "imperial" ? "lb" : "kg";
+  const dailyDeficitForEstimate =
+    avgDeficit7d !== null && loggedDays7d >= 2 ? avgDeficit7d : totalBurned - consumed;
+  const todayWeightDelta = (totalBurned - consumed) / kcalPerUnit;
+  const weeklyLossEst = (dailyDeficitForEstimate * 7) / kcalPerUnit;
+  const monthlyLossEst = (dailyDeficitForEstimate * 30) / kcalPerUnit;
+  const targetWeeklyLoss = Math.max(0, ((projectedDailyBurn - target) * 7) / kcalPerUnit);
 
   const size = 196;
   const strokeWidth = 16;
@@ -173,6 +193,50 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
               ? `You've burned ${Math.abs(netBalance).toLocaleString()} more kcal than you've eaten so far today (full-day est. ~${projectedDailyBurn.toLocaleString()} kcal).`
               : `You've eaten ${netBalance.toLocaleString()} kcal more than burned so far (full-day est. ~${projectedDailyBurn.toLocaleString()} kcal).`}
           </div>
+
+          {/* Projected Weight Loss from Deficit */}
+          <div className="pt-2 border-t border-slate-800/80 grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-slate-950/60 border border-slate-800/70 px-2 py-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Today&apos;s Est.</div>
+              <div
+                className={`text-xs font-bold mt-0.5 ${
+                  todayWeightDelta >= 0 ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {todayWeightDelta >= 0 ? "-" : "+"}
+                {Math.abs(todayWeightDelta).toFixed(2)} {unitLabel}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-950/60 border border-slate-800/70 px-2 py-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                {loggedDays7d >= 2 ? `${loggedDays7d}d Pace / Wk` : "Est. / Week"}
+              </div>
+              <div
+                className={`text-xs font-bold mt-0.5 ${
+                  weeklyLossEst >= 0 ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {weeklyLossEst >= 0 ? "-" : "+"}
+                {Math.abs(weeklyLossEst).toFixed(1)} {unitLabel}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-950/60 border border-slate-800/70 px-2 py-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Est. / Month</div>
+              <div
+                className={`text-xs font-bold mt-0.5 ${
+                  monthlyLossEst >= 0 ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {monthlyLossEst >= 0 ? "-" : "+"}
+                {Math.abs(monthlyLossEst).toFixed(1)} {unitLabel}
+              </div>
+            </div>
+          </div>
+          {targetWeeklyLoss > 0 && (
+            <div className="text-[10px] text-slate-500 text-right">
+              Goal pace at daily target: -{targetWeeklyLoss.toFixed(1)} {unitLabel}/wk
+            </div>
+          )}
         </div>
 
         <div className="space-y-2.5">

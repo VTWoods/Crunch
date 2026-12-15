@@ -67,6 +67,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     : elapsedBmr + today_schedule.completed_calories;
   const projectedDailyBurn = Math.max(profile.targets.tdee, totalBurnedToday);
 
+  // Average daily deficit across days in the last 7 days where meals were logged
+  const healthByDate = new Map(data.health_metrics_7d.map((m) => [m.metric_date, m]));
+  const loggedDeficits: number[] = [];
+  for (const day of history_7d) {
+    if (day.calories_in <= 0) continue;
+    const isToday = day.date === data.today;
+    const h = healthByDate.get(day.date);
+    const dayBurn = isToday
+      ? totalBurnedToday
+      : h?.estimated_total_calories ?? profile.targets.tdee;
+    loggedDeficits.push(dayBurn - day.calories_in);
+  }
+  const avgDeficit7d =
+    loggedDeficits.length > 0
+      ? Math.round(loggedDeficits.reduce((sum, v) => sum + v, 0) / loggedDeficits.length)
+      : null;
+
   return (
     <div className="space-y-5">
       {/* Header greeting + quick snap */}
@@ -104,6 +121,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         totalBurned={totalBurnedToday}
         projectedDailyBurn={projectedDailyBurn}
         burnFromWatch={burnFromWatch}
+        unitSystem={profile.unit_system}
+        avgDeficit7d={avgDeficit7d}
+        loggedDays7d={loggedDeficits.length}
         protein={daily_meals.total_protein_g}
         proteinTarget={profile.targets.protein_g}
         carbs={daily_meals.total_carbs_g}
