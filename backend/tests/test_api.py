@@ -181,3 +181,37 @@ def test_day_preferences_and_weekly_schedule_generation(client: TestClient) -> N
     )
     assert patch_res.status_code == 200
     assert patch_res.json()["completed"] is True
+
+
+def test_weight_logging_upsert_and_profile_sync(client: TestClient) -> None:
+    r1 = client.post(
+        "/api/weight",
+        json={"recorded_date": "2026-12-10", "weight_kg": 89.5, "note": "start"},
+    )
+    assert r1.status_code == 200
+    r2 = client.post(
+        "/api/weight",
+        json={"recorded_date": "2026-12-15", "weight_kg": 88.2, "note": "morning"},
+    )
+    assert r2.status_code == 200
+    # Backfilling an older date should not overwrite the latest profile weight
+    r3 = client.post(
+        "/api/weight",
+        json={"recorded_date": "2026-12-12", "weight_kg": 89.0},
+    )
+    assert r3.status_code == 200
+    # Re-logging the same date updates that date's entry instead of creating a duplicate
+    r4 = client.post(
+        "/api/weight",
+        json={"recorded_date": "2026-12-15", "weight_kg": 88.0, "note": "updated"},
+    )
+    assert r4.status_code == 200
+
+    entries = client.get("/api/weight").json()
+    dates = [e["recorded_date"] for e in entries]
+    assert dates == ["2026-12-10", "2026-12-12", "2026-12-15"]
+    assert entries[-1]["weight_kg"] == 88.0
+
+    profile = client.get("/api/profile").json()
+    assert profile["weight_kg"] == 88.0
+

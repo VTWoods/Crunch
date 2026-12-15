@@ -65,7 +65,7 @@ export const api = {
   updateProfile: (payload: ProfileUpdatePayload) =>
     request<Profile>("/api/profile", jsonInit("PUT", payload)),
 
-  listWeight: () => request<WeightEntry[]>("/api/weight"),
+  listWeight: () => request<WeightEntry[]>("/api/weight?limit=90"),
   addWeight: (payload: { recorded_date: string; weight_kg: number; note?: string }) =>
     request<WeightEntry>("/api/weight", jsonInit("POST", payload)),
   deleteWeight: (id: number) => request<{ deleted: number }>(`/api/weight/${id}`, { method: "DELETE" }),

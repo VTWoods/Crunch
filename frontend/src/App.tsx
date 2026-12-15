@@ -191,7 +191,9 @@ export default function App() {
               {activeTab === "today" && dashboard && (
                 <DashboardView
                   data={dashboard}
+                  weightEntries={weightEntries}
                   onToggleWorkout={handleToggleWorkout}
+                  onRefresh={loadAll}
                   onNavigate={setActiveTab}
                 />
               )}

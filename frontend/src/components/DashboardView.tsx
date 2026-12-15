@@ -10,18 +10,23 @@ import {
   Utensils,
   Calendar,
 } from "lucide-react";
-import type { DashboardData, ScheduledWorkout } from "../types";
+import type { DashboardData, ScheduledWorkout, WeightEntry } from "../types";
 import { CalorieRing } from "./CalorieRing";
+import { WeightTrendCard } from "./WeightTrendCard";
 
 interface DashboardViewProps {
   data: DashboardData;
+  weightEntries: WeightEntry[];
   onToggleWorkout: (workout: ScheduledWorkout) => Promise<void>;
+  onRefresh: () => Promise<void>;
   onNavigate: (tab: "today" | "food" | "plan" | "exercises" | "profile") => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   data,
+  weightEntries,
   onToggleWorkout,
+  onRefresh,
   onNavigate,
 }) => {
   const [timerSec, setTimerSec] = useState<number>(0);
@@ -91,6 +96,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         carbsTarget={profile.targets.carbs_g}
         fat={daily_meals.total_fat_g}
         fatTarget={profile.targets.fat_g}
+      />
+
+      {/* Weight Progress Graph & Quick Logger */}
+      <WeightTrendCard
+        profile={profile}
+        entries={weightEntries}
+        onWeightLogged={onRefresh}
       />
 
       {/* Two column grid on desktop: Today's Workout & Today's Meals */}

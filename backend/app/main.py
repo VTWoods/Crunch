@@ -435,16 +435,35 @@ def list_weight_entries(
 
 @app.post("/api/weight", response_model=WeightEntryResponse)
 def add_weight_entry(payload: WeightEntryCreate, db: Session = Depends(get_db)) -> WeightEntryResponse:
-    entry = WeightEntry(
-        recorded_date=payload.recorded_date,
-        weight_kg=payload.weight_kg,
-        note=payload.note,
-    )
-    db.add(entry)
-    # Keep profile current weight in sync with newest check-in
+    # Upsert by recorded_date so re-logging today updates cleanly instead of duplicating points
+    entry = db.scalars(
+        select(WeightEntry)
+        .where(WeightEntry.recorded_date == payload.recorded_date)
+        .order_by(desc(WeightEntry.id))
+        .limit(1)
+    ).first()
+    if entry is not None:
+        entry.weight_kg = payload.weight_kg
+        entry.note = payload.note
+    else:
+        entry = WeightEntry(
+            recorded_date=payload.recorded_date,
+            weight_kg=payload.weight_kg,
+            note=payload.note,
+        )
+        db.add(entry)
+    db.flush()
+
+    # Keep profile current weight synced with the most recent weigh-in by date
+    latest = db.scalars(
+        select(WeightEntry)
+        .order_by(desc(WeightEntry.recorded_date), desc(WeightEntry.id))
+        .limit(1)
+    ).first()
     profile = _get_or_init_profile(db)
-    profile.weight_kg = payload.weight_kg
-    profile.updated_at = datetime.now(UTC)
+    if latest is not None:
+        profile.weight_kg = latest.weight_kg
+        profile.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(entry)
     return WeightEntryResponse(
