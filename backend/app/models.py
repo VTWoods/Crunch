@@ -12,10 +12,24 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    external_key: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    username: Mapped[str] = mapped_column(String(120), default="athlete")
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(120), default="Athlete")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class UserProfile(Base):
     __tablename__ = "user_profile"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
     name: Mapped[str] = mapped_column(String(80), default="Athlete")
     sex: Mapped[str] = mapped_column(String(16), default="male")  # male, female, other
     age: Mapped[int] = mapped_column(Integer, default=32)
@@ -42,6 +56,9 @@ class WeightEntry(Base):
     __tablename__ = "weight_entries"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, default=1
+    )
     recorded_date: Mapped[str] = mapped_column(String(10), index=True)  # YYYY-MM-DD
     weight_kg: Mapped[float] = mapped_column(Float)
     note: Mapped[str | None] = mapped_column(String(240), nullable=True)
@@ -52,6 +69,9 @@ class MealLog(Base):
     __tablename__ = "meal_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, default=1
+    )
     meal_date: Mapped[str] = mapped_column(String(10), index=True)  # YYYY-MM-DD
     meal_type: Mapped[str] = mapped_column(
         String(24), default="lunch"
@@ -73,7 +93,10 @@ class Exercise(Base):
     __tablename__ = "exercises"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    slug: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )  # NULL = built-in catalog shared by all users; set = user's custom exercise
+    slug: Mapped[str] = mapped_column(String(120), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(
         String(24)
@@ -104,9 +127,25 @@ class Exercise(Base):
     )
 
 
+class UserExercisePreference(Base):
+    __tablename__ = "user_exercise_preferences"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    exercise_id: Mapped[int] = mapped_column(
+        ForeignKey("exercises.id", ondelete="CASCADE"), primary_key=True
+    )
+    is_selected: Mapped[bool] = mapped_column(Boolean, default=True)
+    video_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
 class DayPreference(Base):
     __tablename__ = "day_preferences"
 
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
     day_of_week: Mapped[int] = mapped_column(Integer, primary_key=True)  # 0=Mon .. 6=Sun
     intensity: Mapped[str] = mapped_column(
         String(16), default="moderate"
@@ -120,6 +159,9 @@ class ScheduledWorkout(Base):
     __tablename__ = "scheduled_workouts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, default=1
+    )
     week_start: Mapped[str] = mapped_column(String(10), index=True)  # Monday YYYY-MM-DD
     day_of_week: Mapped[int] = mapped_column(Integer, index=True)  # 0=Mon .. 6=Sun
     exercise_id: Mapped[int] = mapped_column(ForeignKey("exercises.id", ondelete="CASCADE"))
@@ -138,7 +180,9 @@ class ScheduledWorkout(Base):
 class GoogleHealthConnection(Base):
     __tablename__ = "google_health_connection"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
     access_token: Mapped[str] = mapped_column(Text)
     refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -151,6 +195,9 @@ class GoogleHealthConnection(Base):
 class DailyHealthMetric(Base):
     __tablename__ = "daily_health_metrics"
 
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
     metric_date: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD
     steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     avg_heart_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -160,4 +207,3 @@ class DailyHealthMetric(Base):
     calories_burned: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source: Mapped[str] = mapped_column(String(24), default="google_health")
     synced_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
-

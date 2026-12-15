@@ -21,36 +21,36 @@ GOOGLE_HEALTH_SCOPES = [
     "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
 ]
 
-# Short-lived in-memory CSRF state store (state -> (expires_at, redirect_uri))
-_PENDING_STATES: dict[str, tuple[datetime, str]] = {}
+# Short-lived in-memory CSRF state store (state -> (expires_at, redirect_uri, user_id))
+_PENDING_STATES: dict[str, tuple[datetime, str, int]] = {}
 
 
 def is_google_health_configured() -> bool:
     return bool(settings.google_health_client_id and settings.google_health_client_secret)
 
 
-def create_oauth_state(redirect_uri: str) -> str:
+def create_oauth_state(redirect_uri: str, user_id: int) -> str:
     now = datetime.now(UTC)
-    expired = [k for k, (exp, _) in _PENDING_STATES.items() if exp < now]
+    expired = [k for k, (exp, _, _) in _PENDING_STATES.items() if exp < now]
     for k in expired:
         _PENDING_STATES.pop(k, None)
 
     state = secrets.token_urlsafe(24)
-    _PENDING_STATES[state] = (now + timedelta(minutes=15), redirect_uri)
+    _PENDING_STATES[state] = (now + timedelta(minutes=15), redirect_uri, user_id)
     return state
 
 
-def consume_oauth_state(state: str) -> str | None:
+def consume_oauth_state(state: str) -> tuple[str, int] | None:
     entry = _PENDING_STATES.pop(state, None)
     if entry is None:
         return None
-    expires_at, redirect_uri = entry
+    expires_at, redirect_uri, user_id = entry
     if expires_at < datetime.now(UTC):
         return None
-    return redirect_uri
+    return redirect_uri, user_id
 
 
-def build_auth_url(redirect_uri: str) -> tuple[str, str]:
+def build_auth_url(redirect_uri: str, user_id: int) -> tuple[str, str]:
     if not is_google_health_configured():
         raise HTTPException(
             status_code=503,
@@ -59,7 +59,7 @@ def build_auth_url(redirect_uri: str) -> tuple[str, str]:
                 "Set GOOGLE_HEALTH_CLIENT_ID and GOOGLE_HEALTH_CLIENT_SECRET in .env."
             ),
         )
-    state = create_oauth_state(redirect_uri)
+    state = create_oauth_state(redirect_uri, user_id)
     params = {
         "client_id": settings.google_health_client_id,
         "redirect_uri": redirect_uri,
@@ -112,14 +112,16 @@ def refresh_access_token(refresh_token: str) -> dict[str, Any]:
     return res.json()
 
 
-def save_connection_tokens(db: Session, token_data: dict[str, Any]) -> GoogleHealthConnection:
-    conn = db.get(GoogleHealthConnection, 1)
+def save_connection_tokens(
+    db: Session, user_id: int, token_data: dict[str, Any]
+) -> GoogleHealthConnection:
+    conn = db.get(GoogleHealthConnection, user_id)
     expires_in = int(token_data.get("expires_in", 3600))
     expires_at = datetime.now(UTC) + timedelta(seconds=max(60, expires_in - 60))
 
     if conn is None:
         conn = GoogleHealthConnection(
-            id=1,
+            user_id=user_id,
             access_token=token_data["access_token"],
             refresh_token=token_data.get("refresh_token"),
             token_expires_at=expires_at,
@@ -158,7 +160,7 @@ def _ensure_valid_access_token(db: Session, conn: GoogleHealthConnection) -> str
         )
 
     token_data = refresh_access_token(conn.refresh_token)
-    save_connection_tokens(db, token_data)
+    save_connection_tokens(db, conn.user_id, token_data)
     return conn.access_token
 
 
@@ -363,9 +365,11 @@ def estimate_daily_burn(
     return None, None, "none"
 
 
-def sync_google_health(db: Session, days: int = 7) -> list[DailyHealthMetric]:
-    """Fetch recent daily steps and heart rate from Google Health API v4 and upsert locally."""
-    conn = db.get(GoogleHealthConnection, 1)
+def sync_google_health(
+    db: Session, user_id: int, days: int = 7
+) -> list[DailyHealthMetric]:
+    """Fetch recent daily steps and heart rate from Google Health API v4 and upsert for user_id."""
+    conn = db.get(GoogleHealthConnection, user_id)
     if conn is None:
         raise HTTPException(status_code=400, detail="Google Health is not connected.")
 
@@ -451,9 +455,11 @@ def sync_google_health(db: Session, days: int = 7) -> list[DailyHealthMetric]:
     upserted: list[DailyHealthMetric] = []
 
     for d_str in all_dates:
-        row = db.get(DailyHealthMetric, d_str)
+        row = db.get(DailyHealthMetric, (user_id, d_str))
         if row is None:
-            row = DailyHealthMetric(metric_date=d_str, source="google_health")
+            row = DailyHealthMetric(
+                user_id=user_id, metric_date=d_str, source="google_health"
+            )
             db.add(row)
         if d_str in steps_by_date:
             row.steps = steps_by_date[d_str]

@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import DayPreference, Exercise, UserProfile
+from ..models import DayPreference, Exercise, UserExercisePreference, UserProfile
 
 SEED_EXERCISES: list[dict] = [
     # Bodyweight / HIIT / Cardio
@@ -568,20 +568,68 @@ DEFAULT_DAY_PREFERENCES: list[tuple[int, str, str]] = [
 ]
 
 
-def seed_initial_data(db: Session) -> None:
-    """Ensure default profile, exercises, and day preferences exist."""
-    profile = db.get(UserProfile, 1)
-    if profile is None:
-        db.add(UserProfile(id=1))
-
+def seed_exercise_catalog(db: Session) -> None:
+    """Ensure the global built-in exercise catalog exists."""
     existing_slugs = set(db.scalars(select(Exercise.slug)).all())
     for item in SEED_EXERCISES:
         if item["slug"] not in existing_slugs:
-            db.add(Exercise(**item))
+            db.add(Exercise(user_id=None, **item))
+    db.commit()
 
-    existing_days = set(db.scalars(select(DayPreference.day_of_week)).all())
+
+def ensure_user_initialized(
+    db: Session, user_id: int, default_name: str = "Athlete"
+) -> UserProfile:
+    """Ensure a specific user has a profile, default Mon-Sun preferences, and exercise selections."""
+    seed_exercise_catalog(db)
+
+    profile = db.get(UserProfile, user_id)
+    if profile is None:
+        profile = UserProfile(user_id=user_id, name=default_name or "Athlete")
+        db.add(profile)
+
+    existing_days = set(
+        db.scalars(
+            select(DayPreference.day_of_week).where(DayPreference.user_id == user_id)
+        ).all()
+    )
     for dow, intensity, focus in DEFAULT_DAY_PREFERENCES:
         if dow not in existing_days:
-            db.add(DayPreference(day_of_week=dow, intensity=intensity, preferred_focus=focus))
+            db.add(
+                DayPreference(
+                    user_id=user_id,
+                    day_of_week=dow,
+                    intensity=intensity,
+                    preferred_focus=focus,
+                )
+            )
+
+    existing_pref_ids = set(
+        db.scalars(
+            select(UserExercisePreference.exercise_id).where(
+                UserExercisePreference.user_id == user_id
+            )
+        ).all()
+    )
+    builtin_exercises = list(
+        db.scalars(select(Exercise).where(Exercise.user_id.is_(None))).all()
+    )
+    for ex in builtin_exercises:
+        if ex.id not in existing_pref_ids:
+            db.add(
+                UserExercisePreference(
+                    user_id=user_id,
+                    exercise_id=ex.id,
+                    is_selected=ex.is_selected,
+                    video_url=ex.video_url,
+                )
+            )
 
     db.commit()
+    db.refresh(profile)
+    return profile
+
+
+def seed_initial_data(db: Session) -> None:
+    """Seed built-in exercises (backward-compatible helper)."""
+    seed_exercise_catalog(db)

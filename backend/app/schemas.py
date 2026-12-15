@@ -333,9 +333,19 @@ class GoogleHealthSyncResponse(BaseModel):
     metrics: list[DailyHealthMetricResponse]
 
 
+class CurrentUserResponse(BaseModel):
+    id: int
+    username: str
+    email: str | None = None
+    display_name: str
+    auth_source: Literal["caddy_oauth", "local"] = "local"
+    logout_url: str | None = None
+
+
 class DashboardResponse(BaseModel):
     today: str
     week_start: str
+    current_user: CurrentUserResponse
     profile: ProfileResponse
     daily_meals: DailyMealsResponse
     today_schedule: DayScheduleResponse

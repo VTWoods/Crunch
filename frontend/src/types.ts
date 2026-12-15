@@ -202,9 +202,19 @@ export interface GoogleHealthStatus {
   last_sync_error: string | null;
 }
 
+export interface CurrentUser {
+  id: number;
+  username: string;
+  email: string | null;
+  display_name: string;
+  auth_source: "caddy_oauth" | "local";
+  logout_url: string | null;
+}
+
 export interface DashboardData {
   today: string;
   week_start: string;
+  current_user: CurrentUser;
   profile: Profile;
   daily_meals: DailyMealsResponse;
   today_schedule: DaySchedule;

@@ -6,14 +6,13 @@ import logging
 import re
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 from urllib.parse import quote_plus
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import desc, select, text
+from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from .config import settings
@@ -25,11 +24,14 @@ from .models import (
     GoogleHealthConnection,
     MealLog,
     ScheduledWorkout,
+    User,
+    UserExercisePreference,
     UserProfile,
     WeightEntry,
 )
 from .schemas import (
     AnalyzePhotoResponse,
+    CurrentUserResponse,
     DailyHealthMetricResponse,
     DailyHealthMetricUpsert,
     DailyMealsResponse,
@@ -59,7 +61,8 @@ from .schemas import (
     WeightEntryCreate,
     WeightEntryResponse,
 )
-from .services.exercise_catalog import seed_initial_data
+from .services.auth import get_current_user
+from .services.exercise_catalog import ensure_user_initialized, seed_exercise_catalog
 from .services.food_vision import analyze_food_photo, cleanup_expired_meal_photos
 from .services.google_health import (
     GOOGLE_HEALTH_SCOPES,
@@ -71,6 +74,7 @@ from .services.google_health import (
     save_connection_tokens,
     sync_google_health,
 )
+from .services.migrations import run_sqlite_migrations
 from .services.nutrition import calculate_calorie_targets
 from .services.scheduler import (
     DAY_NAMES,
@@ -80,9 +84,7 @@ from .services.scheduler import (
     monday_of_week,
 )
 
-
-def _today_str() -> str:
-    return date.today().isoformat()
+logger = logging.getLogger("crunch")
 
 
 def _parse_iso_date(value: str | None, fallback: date | None = None) -> date:
@@ -92,6 +94,35 @@ def _parse_iso_date(value: str | None, fallback: date | None = None) -> date:
         return date.fromisoformat(value)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid ISO date: {value}") from exc
+
+
+def _normalize_video_url(raw: str | None) -> str | None:
+    if not raw or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+        raise HTTPException(
+            status_code=400, detail="Video URL must start with http:// or https://."
+        )
+    return cleaned
+
+
+def _youtube_url(name: str, video_url: str | None) -> str:
+    if video_url and (video_url.startswith("https://") or video_url.startswith("http://")):
+        return video_url
+    query = quote_plus(f"how to do {name} proper form")
+    return f"https://www.youtube.com/results?search_query={query}"
+
+
+def _serialize_user(user: User, auth_source: str) -> CurrentUserResponse:
+    return CurrentUserResponse(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        display_name=user.display_name,
+        auth_source="caddy_oauth" if auth_source == "caddy_oauth" else "local",
+        logout_url=settings.auth_logout_url,
+    )
 
 
 def _serialize_profile(profile: UserProfile) -> ProfileResponse:
@@ -141,30 +172,25 @@ def _serialize_meal(meal: MealLog) -> MealResponse:
     )
 
 
-def _normalize_video_url(raw: str | None) -> str | None:
-    if not raw or not raw.strip():
-        return None
-    cleaned = raw.strip()
-    if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
-        raise HTTPException(
-            status_code=400, detail="Video URL must start with http:// or https://."
-        )
-    return cleaned
+def _user_exercise_pref_map(
+    db: Session, user_id: int
+) -> dict[int, UserExercisePreference]:
+    rows = db.scalars(
+        select(UserExercisePreference).where(UserExercisePreference.user_id == user_id)
+    ).all()
+    return {r.exercise_id: r for r in rows}
 
 
-def _youtube_url_for_exercise(ex: Exercise) -> str:
-    if ex.video_url and (
-        ex.video_url.startswith("https://") or ex.video_url.startswith("http://")
-    ):
-        return ex.video_url
-    query = quote_plus(f"how to do {ex.name} proper form")
-    return f"https://www.youtube.com/results?search_query={query}"
-
-
-def _serialize_exercise(ex: Exercise, weight_kg: float) -> ExerciseResponse:
+def _serialize_exercise(
+    ex: Exercise,
+    weight_kg: float,
+    pref: UserExercisePreference | None = None,
+) -> ExerciseResponse:
     _, est_cal = estimate_exercise_duration_and_burn(
         ex, ex.base_sets, ex.base_amount, weight_kg
     )
+    is_selected = pref.is_selected if pref is not None else ex.is_selected
+    effective_video = pref.video_url if pref is not None else ex.video_url
     return ExerciseResponse(
         id=ex.id,
         slug=ex.slug,
@@ -179,16 +205,21 @@ def _serialize_exercise(ex: Exercise, weight_kg: float) -> ExerciseResponse:
         unit_label=ex.unit_label,
         met_value=ex.met_value,
         instructions=ex.instructions,
-        video_url=ex.video_url,
-        youtube_url=_youtube_url_for_exercise(ex),
-        is_selected=ex.is_selected,
+        video_url=effective_video,
+        youtube_url=_youtube_url(ex.name, effective_video),
+        is_selected=is_selected,
         is_custom=ex.is_custom,
         estimated_calories_per_session=est_cal,
     )
 
 
-def _serialize_scheduled(entry: ScheduledWorkout) -> ScheduledWorkoutResponse:
+def _serialize_scheduled(
+    entry: ScheduledWorkout,
+    pref_map: dict[int, UserExercisePreference] | None = None,
+) -> ScheduledWorkoutResponse:
     ex = entry.exercise
+    pref = pref_map.get(ex.id) if pref_map else None
+    effective_video = pref.video_url if pref is not None else ex.video_url
     return ScheduledWorkoutResponse(
         id=entry.id,
         week_start=entry.week_start,
@@ -199,8 +230,8 @@ def _serialize_scheduled(entry: ScheduledWorkout) -> ScheduledWorkoutResponse:
         muscle_group=ex.muscle_group,
         equipment=ex.equipment,
         instructions=ex.instructions,
-        video_url=ex.video_url,
-        youtube_url=_youtube_url_for_exercise(ex),
+        video_url=effective_video,
+        youtube_url=_youtube_url(ex.name, effective_video),
         sets=entry.sets,
         amount=entry.amount,
         unit_label=entry.unit_label,
@@ -212,21 +243,21 @@ def _serialize_scheduled(entry: ScheduledWorkout) -> ScheduledWorkoutResponse:
     )
 
 
-def _get_or_init_profile(db: Session) -> UserProfile:
-    profile = db.get(UserProfile, 1)
+def _get_or_init_profile(db: Session, user: User) -> UserProfile:
+    profile = db.get(UserProfile, user.id)
     if profile is None:
-        seed_initial_data(db)
-        profile = db.get(UserProfile, 1)
-    assert profile is not None
+        profile = ensure_user_initialized(db, user.id, default_name=user.display_name)
     return profile
 
 
-def _build_daily_meals(db: Session, target_date: str, profile: UserProfile) -> DailyMealsResponse:
+def _build_daily_meals(
+    db: Session, user_id: int, target_date: str, profile: UserProfile
+) -> DailyMealsResponse:
     targets = calculate_calorie_targets(profile)
     meals = list(
         db.scalars(
             select(MealLog)
-            .where(MealLog.meal_date == target_date)
+            .where(MealLog.user_id == user_id, MealLog.meal_date == target_date)
             .order_by(MealLog.created_at.asc(), MealLog.id.asc())
         ).all()
     )
@@ -246,20 +277,34 @@ def _build_daily_meals(db: Session, target_date: str, profile: UserProfile) -> D
     )
 
 
-def _build_weekly_schedule(db: Session, week_start_date: date) -> WeeklyScheduleResponse:
+def _build_weekly_schedule(
+    db: Session, user_id: int, week_start_date: date
+) -> WeeklyScheduleResponse:
     monday = monday_of_week(week_start_date)
     week_start_str = monday.isoformat()
 
     prefs = {
         p.day_of_week: p
-        for p in db.scalars(select(DayPreference).order_by(DayPreference.day_of_week)).all()
+        for p in db.scalars(
+            select(DayPreference)
+            .where(DayPreference.user_id == user_id)
+            .order_by(DayPreference.day_of_week)
+        ).all()
     }
+    pref_map = _user_exercise_pref_map(db, user_id)
     entries = list(
         db.scalars(
             select(ScheduledWorkout)
             .options(joinedload(ScheduledWorkout.exercise))
-            .where(ScheduledWorkout.week_start == week_start_str)
-            .order_by(ScheduledWorkout.day_of_week.asc(), ScheduledWorkout.sort_order.asc(), ScheduledWorkout.id.asc())
+            .where(
+                ScheduledWorkout.user_id == user_id,
+                ScheduledWorkout.week_start == week_start_str,
+            )
+            .order_by(
+                ScheduledWorkout.day_of_week.asc(),
+                ScheduledWorkout.sort_order.asc(),
+                ScheduledWorkout.id.asc(),
+            )
         ).all()
     )
 
@@ -303,7 +348,7 @@ def _build_weekly_schedule(db: Session, week_start_date: date) -> WeeklySchedule
                 completed_calories=d_comp_cal,
                 completed_count=d_comp,
                 total_count=len(day_entries),
-                workouts=[_serialize_scheduled(e) for e in day_entries],
+                workouts=[_serialize_scheduled(e, pref_map=pref_map) for e in day_entries],
             )
         )
 
@@ -318,34 +363,15 @@ def _build_weekly_schedule(db: Session, week_start_date: date) -> WeeklySchedule
     )
 
 
-def _ensure_schema_migrations() -> None:
-    """Apply lightweight additive column migrations for existing SQLite databases."""
-    if not settings.database_url.startswith("sqlite"):
-        return
-    with engine.begin() as conn:
-        ex_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(exercises)")).fetchall()}
-        if "video_url" not in ex_cols:
-            conn.execute(text("ALTER TABLE exercises ADD COLUMN video_url VARCHAR(500)"))
-
-        prof_cols = {
-            row[1] for row in conn.execute(text("PRAGMA table_info(user_profile)")).fetchall()
-        }
-        if "step_goal" not in prof_cols:
-            conn.execute(text("ALTER TABLE user_profile ADD COLUMN step_goal INTEGER DEFAULT 8000"))
-
-        hm_cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(daily_health_metrics)")).fetchall()
-        }
-        if hm_cols and "calories_burned" not in hm_cols:
-            conn.execute(text("ALTER TABLE daily_health_metrics ADD COLUMN calories_burned INTEGER"))
-
-
 def _resolve_google_redirect_uri(request: Request) -> str:
     if settings.google_health_redirect_uri:
         return settings.google_health_redirect_uri
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.netloc
+    )
     return f"{proto}://{host}/api/google-health/callback"
 
 
@@ -381,8 +407,10 @@ def _serialize_health_metric(
     )
 
 
-def _build_google_health_status(db: Session, request: Request) -> GoogleHealthStatusResponse:
-    conn = db.get(GoogleHealthConnection, 1)
+def _build_google_health_status(
+    db: Session, user_id: int, request: Request
+) -> GoogleHealthStatusResponse:
+    conn = db.get(GoogleHealthConnection, user_id)
     scopes = [s for s in (conn.scopes.split() if conn and conn.scopes else GOOGLE_HEALTH_SCOPES)]
     return GoogleHealthStatusResponse(
         configured=is_google_health_configured(),
@@ -392,9 +420,6 @@ def _build_google_health_status(db: Session, request: Request) -> GoogleHealthSt
         last_synced_at=conn.last_synced_at.isoformat() if conn and conn.last_synced_at else None,
         last_sync_error=conn.last_sync_error if conn else None,
     )
-
-
-logger = logging.getLogger("crunch")
 
 
 async def _photo_cleanup_loop() -> None:
@@ -410,58 +435,57 @@ async def _photo_cleanup_loop() -> None:
             logger.exception("Error during scheduled meal photo cleanup.")
 
 
-def _run_scheduled_google_health_sync(interval_min: int) -> int | None:
+def _run_scheduled_google_health_sync(interval_min: int) -> int:
     if not is_google_health_configured():
-        return None
+        return 0
+    synced_users = 0
     with SessionLocal() as db:
-        conn = db.get(GoogleHealthConnection, 1)
-        if conn is None:
-            return None
-        last = conn.last_synced_at
-        if last is not None and last.tzinfo is None:
-            last = last.replace(tzinfo=UTC)
-        stale = (
-            last is None
-            or (datetime.now(UTC) - last) >= timedelta(minutes=max(1, interval_min - 1))
-        )
-        if not stale:
-            return None
-        rows = sync_google_health(db, days=2)
-        return len(rows)
+        connections = list(db.scalars(select(GoogleHealthConnection)).all())
+        now = datetime.now(UTC)
+        for conn in connections:
+            last = conn.last_synced_at
+            if last is not None and last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            stale = (
+                last is None
+                or (now - last) >= timedelta(minutes=max(1, interval_min - 1))
+            )
+            if not stale:
+                continue
+            try:
+                sync_google_health(db, conn.user_id, days=2)
+                synced_users += 1
+            except Exception:
+                logger.exception(
+                    "Scheduled Google Health sync failed for user_id=%s", conn.user_id
+                )
+    return synced_users
 
 
 async def _google_health_sync_loop() -> None:
-    """Automatically sync connected Google Health watch data on a fixed interval (default: hourly)."""
+    """Automatically sync connected Google Health watch accounts on a fixed interval (default: hourly)."""
     interval_min = settings.google_health_sync_interval_minutes
     if interval_min <= 0:
         return
 
-    # Brief startup delay, then sync immediately if connected and stale
     await asyncio.sleep(5)
     while True:
         try:
-            synced = await asyncio.to_thread(_run_scheduled_google_health_sync, interval_min)
-            if synced is not None:
-                logger.info("Auto-synced Google Health watch data (%d day(s)).", synced)
+            count = await asyncio.to_thread(_run_scheduled_google_health_sync, interval_min)
+            if count:
+                logger.info("Auto-synced Google Health watch data for %d user(s).", count)
         except Exception:
-            logger.exception("Error during scheduled Google Health sync.")
+            logger.exception("Error during scheduled Google Health sync loop.")
 
         await asyncio.sleep(interval_min * 60)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    run_sqlite_migrations(engine)
     Base.metadata.create_all(bind=engine)
-    _ensure_schema_migrations()
     with SessionLocal() as db:
-        seed_initial_data(db)
-        # Auto-generate an initial schedule for the current week if empty
-        current_week = monday_of_week(date.today()).isoformat()
-        existing = db.scalars(
-            select(ScheduledWorkout.id).where(ScheduledWorkout.week_start == current_week).limit(1)
-        ).first()
-        if existing is None:
-            generate_weekly_schedule(db, current_week)
+        seed_exercise_catalog(db)
         removed = cleanup_expired_meal_photos(db)
         if removed:
             logger.info("Startup cleanup removed %d expired meal photo(s).", removed)
@@ -479,7 +503,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Crunch — Calorie & Exercise PWA",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -499,7 +523,16 @@ def health() -> dict:
         "gemini_configured": bool(settings.gemini_api_key),
         "gemini_model": settings.gemini_model,
         "google_health_configured": is_google_health_configured(),
+        "auth_mode": settings.auth_mode,
     }
+
+
+@app.get("/api/me", response_model=CurrentUserResponse)
+def get_me(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> CurrentUserResponse:
+    return _serialize_user(current_user, getattr(request.state, "auth_source", "local"))
 
 
 # ---------------- Dashboard ----------------
@@ -507,39 +540,46 @@ def health() -> dict:
 def get_dashboard(
     request: Request,
     date_str: str | None = Query(default=None, alias="date"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DashboardResponse:
     target_date = _parse_iso_date(date_str)
     target_iso = target_date.isoformat()
-    profile = _get_or_init_profile(db)
+    profile = _get_or_init_profile(db, current_user)
     profile_resp = _serialize_profile(profile)
-    daily_meals = _build_daily_meals(db, target_iso, profile)
+    daily_meals = _build_daily_meals(db, current_user.id, target_iso, profile)
 
     week_monday = monday_of_week(target_date)
-    weekly = _build_weekly_schedule(db, week_monday)
+    weekly = _build_weekly_schedule(db, current_user.id, week_monday)
     today_schedule = weekly.days[target_date.weekday()]
 
-    # Build 7-day history ending on target_date
     history: list[HistoryDay] = []
     start_day = target_date - timedelta(days=6)
     dates = [(start_day + timedelta(days=i)) for i in range(7)]
     date_isos = [d.isoformat() for d in dates]
 
     meals_7d = list(
-        db.scalars(select(MealLog).where(MealLog.meal_date.in_(date_isos))).all()
+        db.scalars(
+            select(MealLog).where(
+                MealLog.user_id == current_user.id,
+                MealLog.meal_date.in_(date_isos),
+            )
+        ).all()
     )
     meals_by_date: dict[str, int] = {}
     for m in meals_7d:
         meals_by_date[m.meal_date] = meals_by_date.get(m.meal_date, 0) + m.calories
 
-    # Collect workouts across relevant weeks
     week_starts = list({monday_of_week(d).isoformat() for d in dates})
     workouts_7d = list(
         db.scalars(
-            select(ScheduledWorkout).where(ScheduledWorkout.week_start.in_(week_starts))
+            select(ScheduledWorkout).where(
+                ScheduledWorkout.user_id == current_user.id,
+                ScheduledWorkout.week_start.in_(week_starts),
+            )
         ).all()
     )
-    workout_by_date: dict[str, tuple[int, int, int]] = {}  # cal_burned, completed, total
+    workout_by_date: dict[str, tuple[int, int, int]] = {}
     for w in workouts_7d:
         w_date = (date.fromisoformat(w.week_start) + timedelta(days=w.day_of_week)).isoformat()
         cal, comp, tot = workout_by_date.get(w_date, (0, 0, 0))
@@ -565,7 +605,10 @@ def get_dashboard(
     metrics_7d = list(
         db.scalars(
             select(DailyHealthMetric)
-            .where(DailyHealthMetric.metric_date.in_(date_isos))
+            .where(
+                DailyHealthMetric.user_id == current_user.id,
+                DailyHealthMetric.metric_date.in_(date_isos),
+            )
             .order_by(DailyHealthMetric.metric_date.asc())
         ).all()
     )
@@ -574,11 +617,14 @@ def get_dashboard(
         for m in metrics_7d
     }
     today_health = metrics_by_date.get(target_iso)
-    google_health_status = _build_google_health_status(db, request)
+    google_health_status = _build_google_health_status(db, current_user.id, request)
 
     return DashboardResponse(
         today=target_iso,
         week_start=weekly.week_start,
+        current_user=_serialize_user(
+            current_user, getattr(request.state, "auth_source", "local")
+        ),
         profile=profile_resp,
         daily_meals=daily_meals,
         today_schedule=today_schedule,
@@ -605,13 +651,20 @@ def get_dashboard(
 
 # ---------------- Profile & Weight ----------------
 @app.get("/api/profile", response_model=ProfileResponse)
-def get_profile(db: Session = Depends(get_db)) -> ProfileResponse:
-    return _serialize_profile(_get_or_init_profile(db))
+def get_profile(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProfileResponse:
+    return _serialize_profile(_get_or_init_profile(db, current_user))
 
 
 @app.put("/api/profile", response_model=ProfileResponse)
-def update_profile(payload: ProfileUpdate, db: Session = Depends(get_db)) -> ProfileResponse:
-    profile = _get_or_init_profile(db)
+def update_profile(
+    payload: ProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProfileResponse:
+    profile = _get_or_init_profile(db, current_user)
     profile.name = payload.name
     profile.sex = payload.sex
     profile.age = payload.age
@@ -635,11 +688,13 @@ def update_profile(payload: ProfileUpdate, db: Session = Depends(get_db)) -> Pro
 @app.get("/api/weight", response_model=list[WeightEntryResponse])
 def list_weight_entries(
     limit: int = Query(default=30, ge=1, le=365),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[WeightEntryResponse]:
     rows = list(
         db.scalars(
             select(WeightEntry)
+            .where(WeightEntry.user_id == current_user.id)
             .order_by(desc(WeightEntry.recorded_date), desc(WeightEntry.id))
             .limit(limit)
         ).all()
@@ -657,11 +712,17 @@ def list_weight_entries(
 
 
 @app.post("/api/weight", response_model=WeightEntryResponse)
-def add_weight_entry(payload: WeightEntryCreate, db: Session = Depends(get_db)) -> WeightEntryResponse:
-    # Upsert by recorded_date so re-logging today updates cleanly instead of duplicating points
+def add_weight_entry(
+    payload: WeightEntryCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> WeightEntryResponse:
     entry = db.scalars(
         select(WeightEntry)
-        .where(WeightEntry.recorded_date == payload.recorded_date)
+        .where(
+            WeightEntry.user_id == current_user.id,
+            WeightEntry.recorded_date == payload.recorded_date,
+        )
         .order_by(desc(WeightEntry.id))
         .limit(1)
     ).first()
@@ -670,6 +731,7 @@ def add_weight_entry(payload: WeightEntryCreate, db: Session = Depends(get_db)) 
         entry.note = payload.note
     else:
         entry = WeightEntry(
+            user_id=current_user.id,
             recorded_date=payload.recorded_date,
             weight_kg=payload.weight_kg,
             note=payload.note,
@@ -677,13 +739,13 @@ def add_weight_entry(payload: WeightEntryCreate, db: Session = Depends(get_db)) 
         db.add(entry)
     db.flush()
 
-    # Keep profile current weight synced with the most recent weigh-in by date
     latest = db.scalars(
         select(WeightEntry)
+        .where(WeightEntry.user_id == current_user.id)
         .order_by(desc(WeightEntry.recorded_date), desc(WeightEntry.id))
         .limit(1)
     ).first()
-    profile = _get_or_init_profile(db)
+    profile = _get_or_init_profile(db, current_user)
     if latest is not None:
         profile.weight_kg = latest.weight_kg
         profile.updated_at = datetime.now(UTC)
@@ -698,8 +760,16 @@ def add_weight_entry(payload: WeightEntryCreate, db: Session = Depends(get_db)) 
 
 
 @app.delete("/api/weight/{entry_id}")
-def delete_weight_entry(entry_id: int, db: Session = Depends(get_db)) -> dict:
-    entry = db.get(WeightEntry, entry_id)
+def delete_weight_entry(
+    entry_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    entry = db.scalars(
+        select(WeightEntry).where(
+            WeightEntry.id == entry_id, WeightEntry.user_id == current_user.id
+        )
+    ).first()
     if entry is None:
         raise HTTPException(status_code=404, detail="Weight entry not found.")
     db.delete(entry)
@@ -713,6 +783,7 @@ async def analyze_meal_photo_endpoint(
     photo: UploadFile = File(...),
     meal_type: str = Form(default="lunch"),
     note: str | None = Form(default=None),
+    _current_user: User = Depends(get_current_user),
 ) -> AnalyzePhotoResponse:
     raw = await photo.read()
     return analyze_food_photo(raw, meal_type=meal_type, user_note=note)
@@ -721,16 +792,22 @@ async def analyze_meal_photo_endpoint(
 @app.get("/api/meals", response_model=DailyMealsResponse)
 def get_daily_meals(
     date_str: str | None = Query(default=None, alias="date"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DailyMealsResponse:
     target = _parse_iso_date(date_str).isoformat()
-    profile = _get_or_init_profile(db)
-    return _build_daily_meals(db, target, profile)
+    profile = _get_or_init_profile(db, current_user)
+    return _build_daily_meals(db, current_user.id, target, profile)
 
 
 @app.post("/api/meals", response_model=MealResponse)
-def create_meal(payload: MealCreate, db: Session = Depends(get_db)) -> MealResponse:
+def create_meal(
+    payload: MealCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MealResponse:
     meal = MealLog(
+        user_id=current_user.id,
         meal_date=payload.meal_date,
         meal_type=payload.meal_type,
         name=payload.name,
@@ -751,8 +828,15 @@ def create_meal(payload: MealCreate, db: Session = Depends(get_db)) -> MealRespo
 
 
 @app.patch("/api/meals/{meal_id}", response_model=MealResponse)
-def update_meal(meal_id: int, payload: MealUpdate, db: Session = Depends(get_db)) -> MealResponse:
-    meal = db.get(MealLog, meal_id)
+def update_meal(
+    meal_id: int,
+    payload: MealUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MealResponse:
+    meal = db.scalars(
+        select(MealLog).where(MealLog.id == meal_id, MealLog.user_id == current_user.id)
+    ).first()
     if meal is None:
         raise HTTPException(status_code=404, detail="Meal not found.")
     for field, value in payload.model_dump(exclude_unset=True).items():
@@ -763,8 +847,14 @@ def update_meal(meal_id: int, payload: MealUpdate, db: Session = Depends(get_db)
 
 
 @app.delete("/api/meals/{meal_id}")
-def delete_meal(meal_id: int, db: Session = Depends(get_db)) -> dict:
-    meal = db.get(MealLog, meal_id)
+def delete_meal(
+    meal_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    meal = db.scalars(
+        select(MealLog).where(MealLog.id == meal_id, MealLog.user_id == current_user.id)
+    ).first()
     if meal is None:
         raise HTTPException(status_code=404, detail="Meal not found.")
     if meal.photo_filename:
@@ -777,38 +867,66 @@ def delete_meal(meal_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 # ---------------- Exercises ----------------
+def _get_accessible_exercise(db: Session, user_id: int, exercise_id: int) -> Exercise:
+    ex = db.scalars(
+        select(Exercise).where(
+            Exercise.id == exercise_id,
+            or_(Exercise.user_id.is_(None), Exercise.user_id == user_id),
+        )
+    ).first()
+    if ex is None:
+        raise HTTPException(status_code=404, detail="Exercise not found.")
+    return ex
+
+
 @app.get("/api/exercises", response_model=list[ExerciseResponse])
 def list_exercises(
     equipment: str | None = None,
     category: str | None = None,
     selected_only: bool = False,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ExerciseResponse]:
-    profile = _get_or_init_profile(db)
-    stmt = select(Exercise).order_by(Exercise.category.asc(), Exercise.name.asc())
+    profile = _get_or_init_profile(db, current_user)
+    pref_map = _user_exercise_pref_map(db, current_user.id)
+
+    stmt = (
+        select(Exercise)
+        .where(or_(Exercise.user_id.is_(None), Exercise.user_id == current_user.id))
+        .order_by(Exercise.category.asc(), Exercise.name.asc())
+    )
     if equipment:
         stmt = stmt.where(Exercise.equipment == equipment)
     if category:
         stmt = stmt.where(Exercise.category == category)
-    if selected_only:
-        stmt = stmt.where(Exercise.is_selected.is_(True))
+
     rows = list(db.scalars(stmt).all())
-    return [_serialize_exercise(ex, profile.weight_kg) for ex in rows]
+    serialized = [
+        _serialize_exercise(ex, profile.weight_kg, pref=pref_map.get(ex.id))
+        for ex in rows
+    ]
+    if selected_only:
+        serialized = [e for e in serialized if e.is_selected]
+    return serialized
 
 
 @app.post("/api/exercises", response_model=ExerciseResponse)
 def create_custom_exercise(
-    payload: ExerciseCreate, db: Session = Depends(get_db)
+    payload: ExerciseCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> ExerciseResponse:
-    profile = _get_or_init_profile(db)
+    profile = _get_or_init_profile(db, current_user)
     base_slug = re.sub(r"[^a-z0-9]+", "-", payload.name.lower()).strip("-") or "custom"
-    slug = f"custom-{base_slug}"
+    slug = f"u{current_user.id}-custom-{base_slug}"
     suffix = 1
     while db.scalars(select(Exercise.id).where(Exercise.slug == slug)).first() is not None:
         suffix += 1
-        slug = f"custom-{base_slug}-{suffix}"
+        slug = f"u{current_user.id}-custom-{base_slug}-{suffix}"
 
+    video_url = _normalize_video_url(payload.video_url)
     ex = Exercise(
+        user_id=current_user.id,
         slug=slug,
         name=payload.name,
         category=payload.category,
@@ -821,61 +939,126 @@ def create_custom_exercise(
         unit_label=payload.unit_label,
         met_value=payload.met_value,
         instructions=payload.instructions,
-        video_url=_normalize_video_url(payload.video_url),
+        video_url=video_url,
         is_selected=payload.is_selected,
         is_custom=True,
     )
     db.add(ex)
+    db.flush()
+    pref = UserExercisePreference(
+        user_id=current_user.id,
+        exercise_id=ex.id,
+        is_selected=payload.is_selected,
+        video_url=video_url,
+    )
+    db.add(pref)
     db.commit()
     db.refresh(ex)
-    return _serialize_exercise(ex, profile.weight_kg)
+    return _serialize_exercise(ex, profile.weight_kg, pref=pref)
 
 
 @app.patch("/api/exercises/{exercise_id}", response_model=ExerciseResponse)
 def update_exercise(
-    exercise_id: int, payload: ExerciseUpdate, db: Session = Depends(get_db)
+    exercise_id: int,
+    payload: ExerciseUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> ExerciseResponse:
-    ex = db.get(Exercise, exercise_id)
-    if ex is None:
-        raise HTTPException(status_code=404, detail="Exercise not found.")
-    ex.video_url = _normalize_video_url(payload.video_url)
+    ex = _get_accessible_exercise(db, current_user.id, exercise_id)
+    video_url = _normalize_video_url(payload.video_url)
+
+    pref = db.get(UserExercisePreference, (current_user.id, ex.id))
+    if pref is None:
+        pref = UserExercisePreference(
+            user_id=current_user.id,
+            exercise_id=ex.id,
+            is_selected=ex.is_selected,
+            video_url=video_url,
+        )
+        db.add(pref)
+    else:
+        pref.video_url = video_url
+
+    if ex.user_id == current_user.id:
+        ex.video_url = video_url
+
     db.commit()
-    db.refresh(ex)
-    profile = _get_or_init_profile(db)
-    return _serialize_exercise(ex, profile.weight_kg)
+    db.refresh(pref)
+    profile = _get_or_init_profile(db, current_user)
+    return _serialize_exercise(ex, profile.weight_kg, pref=pref)
 
 
 @app.patch("/api/exercises/{exercise_id}/toggle", response_model=ExerciseResponse)
-def toggle_exercise_selection(exercise_id: int, db: Session = Depends(get_db)) -> ExerciseResponse:
-    ex = db.get(Exercise, exercise_id)
-    if ex is None:
-        raise HTTPException(status_code=404, detail="Exercise not found.")
-    ex.is_selected = not ex.is_selected
+def toggle_exercise_selection(
+    exercise_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ExerciseResponse:
+    ex = _get_accessible_exercise(db, current_user.id, exercise_id)
+    pref = db.get(UserExercisePreference, (current_user.id, ex.id))
+    if pref is None:
+        pref = UserExercisePreference(
+            user_id=current_user.id,
+            exercise_id=ex.id,
+            is_selected=not ex.is_selected,
+            video_url=ex.video_url,
+        )
+        db.add(pref)
+    else:
+        pref.is_selected = not pref.is_selected
+
+    if ex.user_id == current_user.id:
+        ex.is_selected = pref.is_selected
+
     db.commit()
-    db.refresh(ex)
-    profile = _get_or_init_profile(db)
-    return _serialize_exercise(ex, profile.weight_kg)
+    db.refresh(pref)
+    profile = _get_or_init_profile(db, current_user)
+    return _serialize_exercise(ex, profile.weight_kg, pref=pref)
 
 
 @app.put("/api/exercises/selection")
 def set_exercise_selection(
-    payload: ExerciseToggleBatch, db: Session = Depends(get_db)
+    payload: ExerciseToggleBatch,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict:
     selected_set = set(payload.selected_ids)
-    exercises = list(db.scalars(select(Exercise)).all())
+    exercises = list(
+        db.scalars(
+            select(Exercise).where(
+                or_(Exercise.user_id.is_(None), Exercise.user_id == current_user.id)
+            )
+        ).all()
+    )
     for ex in exercises:
-        ex.is_selected = ex.id in selected_set
+        pref = db.get(UserExercisePreference, (current_user.id, ex.id))
+        if pref is None:
+            db.add(
+                UserExercisePreference(
+                    user_id=current_user.id,
+                    exercise_id=ex.id,
+                    is_selected=ex.id in selected_set,
+                    video_url=ex.video_url,
+                )
+            )
+        else:
+            pref.is_selected = ex.id in selected_set
     db.commit()
     return {"selected_count": len(selected_set)}
 
 
 @app.delete("/api/exercises/{exercise_id}")
-def delete_custom_exercise(exercise_id: int, db: Session = Depends(get_db)) -> dict:
-    ex = db.get(Exercise, exercise_id)
-    if ex is None:
-        raise HTTPException(status_code=404, detail="Exercise not found.")
-    if not ex.is_custom:
-        raise HTTPException(status_code=400, detail="Built-in exercises cannot be deleted; unselect them instead.")
+def delete_custom_exercise(
+    exercise_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    ex = _get_accessible_exercise(db, current_user.id, exercise_id)
+    if not ex.is_custom or ex.user_id != current_user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="Built-in exercises cannot be deleted; unselect them instead.",
+        )
     db.delete(ex)
     db.commit()
     return {"deleted": exercise_id}
@@ -883,8 +1066,17 @@ def delete_custom_exercise(exercise_id: int, db: Session = Depends(get_db)) -> d
 
 # ---------------- Day Preferences & Weekly Schedule ----------------
 @app.get("/api/schedule/preferences", response_model=list[DayPreferenceItem])
-def get_day_preferences(db: Session = Depends(get_db)) -> list[DayPreferenceItem]:
-    rows = list(db.scalars(select(DayPreference).order_by(DayPreference.day_of_week)).all())
+def get_day_preferences(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[DayPreferenceItem]:
+    rows = list(
+        db.scalars(
+            select(DayPreference)
+            .where(DayPreference.user_id == current_user.id)
+            .order_by(DayPreference.day_of_week)
+        ).all()
+    )
     return [
         DayPreferenceItem(
             day_of_week=r.day_of_week,
@@ -897,50 +1089,56 @@ def get_day_preferences(db: Session = Depends(get_db)) -> list[DayPreferenceItem
 
 @app.put("/api/schedule/preferences", response_model=list[DayPreferenceItem])
 def update_day_preferences(
-    payload: DayPreferencesUpdate, db: Session = Depends(get_db)
+    payload: DayPreferencesUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> list[DayPreferenceItem]:
     for item in payload.days:
-        pref = db.get(DayPreference, item.day_of_week)
+        pref = db.get(DayPreference, (current_user.id, item.day_of_week))
         if pref is None:
-            pref = DayPreference(day_of_week=item.day_of_week)
+            pref = DayPreference(user_id=current_user.id, day_of_week=item.day_of_week)
             db.add(pref)
         pref.intensity = item.intensity
         pref.preferred_focus = item.preferred_focus
     db.commit()
-    return get_day_preferences(db)
+    return get_day_preferences(current_user=current_user, db=db)
 
 
 @app.get("/api/schedule", response_model=WeeklyScheduleResponse)
 def get_weekly_schedule(
     week_start: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> WeeklyScheduleResponse:
     base_date = _parse_iso_date(week_start) if week_start else date.today()
-    return _build_weekly_schedule(db, base_date)
+    return _build_weekly_schedule(db, current_user.id, base_date)
 
 
 @app.post("/api/schedule/generate", response_model=WeeklyScheduleResponse)
 def generate_schedule_endpoint(
-    payload: GenerateScheduleRequest, db: Session = Depends(get_db)
+    payload: GenerateScheduleRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> WeeklyScheduleResponse:
     monday = monday_of_week(_parse_iso_date(payload.week_start))
-    generate_weekly_schedule(db, monday.isoformat())
-    return _build_weekly_schedule(db, monday)
+    generate_weekly_schedule(db, current_user.id, monday.isoformat())
+    return _build_weekly_schedule(db, current_user.id, monday)
 
 
 @app.post("/api/schedule/entries", response_model=ScheduledWorkoutResponse)
 def add_scheduled_workout(
-    payload: ScheduledWorkoutCreate, db: Session = Depends(get_db)
+    payload: ScheduledWorkoutCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> ScheduledWorkoutResponse:
-    ex = db.get(Exercise, payload.exercise_id)
-    if ex is None:
-        raise HTTPException(status_code=404, detail="Exercise not found.")
-    profile = _get_or_init_profile(db)
+    ex = _get_accessible_exercise(db, current_user.id, payload.exercise_id)
+    profile = _get_or_init_profile(db, current_user)
     monday = monday_of_week(_parse_iso_date(payload.week_start)).isoformat()
 
     existing_count = len(
         db.scalars(
             select(ScheduledWorkout.id).where(
+                ScheduledWorkout.user_id == current_user.id,
                 ScheduledWorkout.week_start == monday,
                 ScheduledWorkout.day_of_week == payload.day_of_week,
             )
@@ -951,6 +1149,7 @@ def add_scheduled_workout(
         ex, payload.sets, payload.amount, profile.weight_kg
     )
     entry = ScheduledWorkout(
+        user_id=current_user.id,
         week_start=monday,
         day_of_week=payload.day_of_week,
         exercise_id=ex.id,
@@ -966,22 +1165,29 @@ def add_scheduled_workout(
     db.commit()
     db.refresh(entry)
     entry.exercise = ex
-    return _serialize_scheduled(entry)
+    pref_map = _user_exercise_pref_map(db, current_user.id)
+    return _serialize_scheduled(entry, pref_map=pref_map)
 
 
 @app.patch("/api/schedule/entries/{entry_id}", response_model=ScheduledWorkoutResponse)
 def update_scheduled_workout(
-    entry_id: int, payload: ScheduledWorkoutUpdate, db: Session = Depends(get_db)
+    entry_id: int,
+    payload: ScheduledWorkoutUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> ScheduledWorkoutResponse:
     entry = db.scalars(
         select(ScheduledWorkout)
         .options(joinedload(ScheduledWorkout.exercise))
-        .where(ScheduledWorkout.id == entry_id)
+        .where(
+            ScheduledWorkout.id == entry_id,
+            ScheduledWorkout.user_id == current_user.id,
+        )
     ).first()
     if entry is None:
         raise HTTPException(status_code=404, detail="Scheduled workout not found.")
 
-    profile = _get_or_init_profile(db)
+    profile = _get_or_init_profile(db, current_user)
     if payload.sets is not None:
         entry.sets = payload.sets
     if payload.amount is not None:
@@ -998,12 +1204,22 @@ def update_scheduled_workout(
 
     db.commit()
     db.refresh(entry)
-    return _serialize_scheduled(entry)
+    pref_map = _user_exercise_pref_map(db, current_user.id)
+    return _serialize_scheduled(entry, pref_map=pref_map)
 
 
 @app.delete("/api/schedule/entries/{entry_id}")
-def delete_scheduled_workout(entry_id: int, db: Session = Depends(get_db)) -> dict:
-    entry = db.get(ScheduledWorkout, entry_id)
+def delete_scheduled_workout(
+    entry_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    entry = db.scalars(
+        select(ScheduledWorkout).where(
+            ScheduledWorkout.id == entry_id,
+            ScheduledWorkout.user_id == current_user.id,
+        )
+    ).first()
     if entry is None:
         raise HTTPException(status_code=404, detail="Scheduled workout not found.")
     db.delete(entry)
@@ -1014,15 +1230,20 @@ def delete_scheduled_workout(entry_id: int, db: Session = Depends(get_db)) -> di
 # ---------------- Google Health & Daily Metrics ----------------
 @app.get("/api/google-health/status", response_model=GoogleHealthStatusResponse)
 def google_health_status(
-    request: Request, db: Session = Depends(get_db)
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> GoogleHealthStatusResponse:
-    return _build_google_health_status(db, request)
+    return _build_google_health_status(db, current_user.id, request)
 
 
 @app.get("/api/google-health/auth-url", response_model=GoogleHealthAuthUrlResponse)
-def google_health_auth_url(request: Request) -> GoogleHealthAuthUrlResponse:
+def google_health_auth_url(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> GoogleHealthAuthUrlResponse:
     redirect_uri = _resolve_google_redirect_uri(request)
-    auth_url, _state = build_auth_url(redirect_uri)
+    auth_url, _state = build_auth_url(redirect_uri, current_user.id)
     return GoogleHealthAuthUrlResponse(auth_url=auth_url, redirect_uri=redirect_uri)
 
 
@@ -1038,17 +1259,17 @@ def google_health_callback(
     if not code or not state:
         return RedirectResponse(url="/?google_health=error&reason=missing_code_or_state")
 
-    redirect_uri = consume_oauth_state(state)
-    if redirect_uri is None:
+    consumed = consume_oauth_state(state)
+    if consumed is None:
         return RedirectResponse(url="/?google_health=error&reason=invalid_or_expired_state")
+    redirect_uri, user_id = consumed
 
     try:
         token_data = exchange_code_for_tokens(code, redirect_uri)
-        save_connection_tokens(db, token_data)
+        save_connection_tokens(db, user_id, token_data)
         try:
-            sync_google_health(db, days=7)
+            sync_google_health(db, user_id, days=7)
         except HTTPException:
-            # Connection is saved even if the initial sync returns a partial/empty warning
             pass
     except HTTPException as exc:
         return RedirectResponse(
@@ -1061,11 +1282,12 @@ def google_health_callback(
 @app.post("/api/google-health/sync", response_model=GoogleHealthSyncResponse)
 def google_health_sync_endpoint(
     days: int = Query(default=7, ge=1, le=14),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> GoogleHealthSyncResponse:
-    rows = sync_google_health(db, days=days)
-    conn = db.get(GoogleHealthConnection, 1)
-    profile = _get_or_init_profile(db)
+    rows = sync_google_health(db, current_user.id, days=days)
+    conn = db.get(GoogleHealthConnection, current_user.id)
+    profile = _get_or_init_profile(db, current_user)
     bmr = calculate_calorie_targets(profile).bmr
     return GoogleHealthSyncResponse(
         synced_days=len(rows),
@@ -1076,8 +1298,11 @@ def google_health_sync_endpoint(
 
 
 @app.delete("/api/google-health/disconnect")
-def google_health_disconnect(db: Session = Depends(get_db)) -> dict:
-    conn = db.get(GoogleHealthConnection, 1)
+def google_health_disconnect(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    conn = db.get(GoogleHealthConnection, current_user.id)
     if conn is not None:
         db.delete(conn)
         db.commit()
@@ -1087,15 +1312,19 @@ def google_health_disconnect(db: Session = Depends(get_db)) -> dict:
 @app.get("/api/health-metrics", response_model=list[DailyHealthMetricResponse])
 def list_health_metrics(
     days: int = Query(default=14, ge=1, le=90),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[DailyHealthMetricResponse]:
     start_iso = (date.today() - timedelta(days=days - 1)).isoformat()
-    profile = _get_or_init_profile(db)
+    profile = _get_or_init_profile(db, current_user)
     bmr = calculate_calorie_targets(profile).bmr
     rows = list(
         db.scalars(
             select(DailyHealthMetric)
-            .where(DailyHealthMetric.metric_date >= start_iso)
+            .where(
+                DailyHealthMetric.user_id == current_user.id,
+                DailyHealthMetric.metric_date >= start_iso,
+            )
             .order_by(DailyHealthMetric.metric_date.asc())
         ).all()
     )
@@ -1104,11 +1333,17 @@ def list_health_metrics(
 
 @app.put("/api/health-metrics", response_model=DailyHealthMetricResponse)
 def upsert_health_metric(
-    payload: DailyHealthMetricUpsert, db: Session = Depends(get_db)
+    payload: DailyHealthMetricUpsert,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> DailyHealthMetricResponse:
-    row = db.get(DailyHealthMetric, payload.metric_date)
+    row = db.get(DailyHealthMetric, (current_user.id, payload.metric_date))
     if row is None:
-        row = DailyHealthMetric(metric_date=payload.metric_date, source="manual")
+        row = DailyHealthMetric(
+            user_id=current_user.id,
+            metric_date=payload.metric_date,
+            source="manual",
+        )
         db.add(row)
     if payload.steps is not None:
         row.steps = payload.steps
@@ -1126,7 +1361,7 @@ def upsert_health_metric(
     row.synced_at = datetime.now(UTC)
     db.commit()
     db.refresh(row)
-    profile = _get_or_init_profile(db)
+    profile = _get_or_init_profile(db, current_user)
     return _serialize_health_metric(row, profile=profile)
 
 

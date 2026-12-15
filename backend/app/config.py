@@ -37,6 +37,11 @@ class Settings:
             0, int(os.getenv("GOOGLE_HEALTH_SYNC_INTERVAL_MINUTES", "60").strip() or "60")
         )
 
+        # Reverse-proxy OAuth/SSO header auth (e.g. Caddy forward_auth with Tinyauth)
+        # Modes: "proxy_optional" (dev/local fallback) or "proxy_required" (strict behind Caddy)
+        self.auth_mode = os.getenv("CRUNCH_AUTH_MODE", "proxy_optional").strip().lower() or "proxy_optional"
+        self.auth_logout_url = os.getenv("CRUNCH_AUTH_LOGOUT_URL", "").strip() or None
+
         default_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
         raw_dist = os.getenv("FRONTEND_DIST_DIR", "").strip()
         self.frontend_dist_dir = Path(raw_dist or str(default_dist)).resolve()

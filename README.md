@@ -64,6 +64,14 @@ The app runs on port `8000` (health check at `GET /api/health`). Place behind a 
 | `GOOGLE_HEALTH_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Client Secret |
 | `GOOGLE_HEALTH_REDIRECT_URI` | *(auto)* | Optional OAuth callback override (defaults to `https://<host>/api/google-health/callback`) |
 | `GOOGLE_HEALTH_SYNC_INTERVAL_MINUTES` | `60` | Background watch sync interval in minutes (`0` disables auto-sync) |
+| `CRUNCH_AUTH_MODE` | `proxy_optional` | `proxy_optional` (uses Caddy OAuth headers when present) or `proxy_required` (strict 401 without `Remote-Email`/`Remote-User`) |
+| `CRUNCH_AUTH_LOGOUT_URL` | *(empty)* | Optional SSO sign-out URL shown in the top-right `⋮` menu |
+
+## Multi-User Accounts with Caddy OAuth (`forward_auth`)
+
+Crunch automatically creates an isolated database-backed account for each user authenticated by Caddy `forward_auth` (e.g., Tinyauth, Authelia, or oauth2-proxy) via `Remote-Email`, `Remote-User`, and `Remote-Name` headers. All user state—physique, target weight, calorie targets, weight logs, meals, exercise selections, weekly plans, and individual Google Health watch tokens—is stored per user in SQLite (`/data/crunch.db`).
+
+When upgrading an existing single-user database, the first authenticated OAuth user automatically claims the existing data with zero data loss.
 
 ## Google Health API Setup (Steps & Heart Rate)
 

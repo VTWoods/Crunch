@@ -4,10 +4,16 @@ import json
 import math
 from datetime import date, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
-from ..models import DayPreference, Exercise, ScheduledWorkout, UserProfile
+from ..models import (
+    DayPreference,
+    Exercise,
+    ScheduledWorkout,
+    UserExercisePreference,
+    UserProfile,
+)
 
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -193,11 +199,13 @@ def _pick_exercises_for_day(
     return chosen, last_group
 
 
-def generate_weekly_schedule(db: Session, week_start: str) -> list[ScheduledWorkout]:
-    """Generate and persist a full 7-day workout schedule for the given week_start (Monday)."""
-    profile = db.get(UserProfile, 1)
+def generate_weekly_schedule(
+    db: Session, user_id: int, week_start: str
+) -> list[ScheduledWorkout]:
+    """Generate and persist a full 7-day workout schedule for user_id and week_start (Monday)."""
+    profile = db.get(UserProfile, user_id)
     if profile is None:
-        profile = UserProfile(id=1)
+        profile = UserProfile(user_id=user_id)
         db.add(profile)
         db.flush()
 
@@ -209,19 +217,42 @@ def generate_weekly_schedule(db: Session, week_start: str) -> list[ScheduledWork
 
     prefs = {
         p.day_of_week: p
-        for p in db.scalars(select(DayPreference).order_by(DayPreference.day_of_week)).all()
+        for p in db.scalars(
+            select(DayPreference)
+            .where(DayPreference.user_id == user_id)
+            .order_by(DayPreference.day_of_week)
+        ).all()
     }
 
-    # Prefer user-selected exercises matching their equipment; fall back gracefully if too few selected
-    all_exercises = list(db.scalars(select(Exercise).order_by(Exercise.id)).all())
-    selected_pool = [e for e in all_exercises if e.is_selected]
+    # Pull built-in + this user's custom exercises and apply this user's selection preferences
+    all_exercises = list(
+        db.scalars(
+            select(Exercise)
+            .where(or_(Exercise.user_id.is_(None), Exercise.user_id == user_id))
+            .order_by(Exercise.id)
+        ).all()
+    )
+    user_ex_prefs = {
+        p.exercise_id: p.is_selected
+        for p in db.scalars(
+            select(UserExercisePreference).where(UserExercisePreference.user_id == user_id)
+        ).all()
+    }
+    selected_pool = [
+        e for e in all_exercises if user_ex_prefs.get(e.id, e.is_selected)
+    ]
     if not selected_pool:
         selected_pool = [e for e in all_exercises if e.equipment in available_equipment]
     if not selected_pool:
         selected_pool = all_exercises
 
-    # Replace existing schedule for this week_start
-    db.execute(delete(ScheduledWorkout).where(ScheduledWorkout.week_start == week_start))
+    # Replace existing schedule for this user + week_start
+    db.execute(
+        delete(ScheduledWorkout).where(
+            ScheduledWorkout.user_id == user_id,
+            ScheduledWorkout.week_start == week_start,
+        )
+    )
 
     created: list[ScheduledWorkout] = []
     usage_counts: dict[int, int] = {}
@@ -248,6 +279,7 @@ def generate_weekly_schedule(db: Session, week_start: str) -> list[ScheduledWork
                 ex, sets, amount, profile.weight_kg
             )
             entry = ScheduledWorkout(
+                user_id=user_id,
                 week_start=week_start,
                 day_of_week=dow,
                 exercise_id=ex.id,

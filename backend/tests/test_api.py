@@ -442,5 +442,173 @@ def test_meal_photo_cleanup_after_7_days(client: TestClient) -> None:
         assert fresh_refreshed.photo_filename == fresh_file.name
 
 
+def test_caddy_oauth_multi_user_isolation_and_strict_mode(client: TestClient) -> None:
+    from app.config import settings
+
+    alice_headers = {
+        "Remote-Email": "alice@example.com",
+        "Remote-User": "alice",
+        "Remote-Name": "Alice",
+    }
+    bob_headers = {
+        "Remote-Email": "bob@example.com",
+        "Remote-User": "bob",
+        "Remote-Name": "Bob",
+    }
+
+    # First OAuth sign-in (Alice) claims legacy user id=1 and preserves existing profile data
+    me_alice = client.get("/api/me", headers=alice_headers)
+    assert me_alice.status_code == 200
+    assert me_alice.json()["email"] == "alice@example.com"
+    assert me_alice.json()["auth_source"] == "caddy_oauth"
+
+    # Alice sets a distinct goal weight and logs a meal
+    client.put(
+        "/api/profile",
+        headers=alice_headers,
+        json={
+            "name": "Alice",
+            "sex": "female",
+            "age": 30,
+            "height_cm": 165.0,
+            "weight_kg": 70.0,
+            "goal_weight_kg": 62.0,
+            "activity_level": "light",
+            "weekly_loss_kg": 0.5,
+            "fitness_level": "beginner",
+            "available_equipment": ["bodyweight"],
+            "unit_system": "imperial",
+            "custom_calorie_target": None,
+            "step_goal": 9000,
+        },
+    )
+    alice_meal = client.post(
+        "/api/meals",
+        headers=alice_headers,
+        json={
+            "meal_date": "2026-12-16",
+            "meal_type": "breakfast",
+            "name": "Alice Oatmeal",
+            "calories": 320,
+            "source": "manual",
+        },
+    ).json()
+
+    # Bob signs in through Caddy OAuth -> gets an isolated account
+    me_bob = client.get("/api/me", headers=bob_headers)
+    assert me_bob.status_code == 200
+    assert me_bob.json()["id"] != me_alice.json()["id"]
+    assert me_bob.json()["email"] == "bob@example.com"
+
+    # Bob has his own target weight, cannot see Alice's meal, and cannot delete Alice's meal
+    bob_prof = client.get("/api/profile", headers=bob_headers).json()
+    assert bob_prof["goal_weight_kg"] != 62.0
+
+    bob_meals = client.get("/api/meals", params={"date": "2026-12-16"}, headers=bob_headers).json()
+    assert bob_meals["total_calories"] == 0
+
+    del_attempt = client.delete(f"/api/meals/{alice_meal['id']}", headers=bob_headers)
+    assert del_attempt.status_code == 404
+
+    # Strict proxy_required mode blocks unauthenticated API calls with 401
+    orig_mode = settings.auth_mode
+    settings.auth_mode = "proxy_required"
+    try:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/profile").status_code == 401
+        assert client.get("/api/profile", headers=bob_headers).status_code == 200
+    finally:
+        settings.auth_mode = orig_mode
+
+
+def test_legacy_single_user_sqlite_migration() -> None:
+    import sqlite3
+    from sqlalchemy import create_engine, text
+    from app.services.migrations import run_sqlite_migrations
+
+    with tempfile.TemporaryDirectory() as td:
+        db_path = Path(td) / "legacy.db"
+        raw = sqlite3.connect(db_path)
+        raw.executescript(
+            """
+            CREATE TABLE user_profile (
+                id INTEGER PRIMARY KEY,
+                name VARCHAR(80),
+                sex VARCHAR(16),
+                age INTEGER,
+                height_cm FLOAT,
+                weight_kg FLOAT,
+                goal_weight_kg FLOAT,
+                activity_level VARCHAR(24),
+                weekly_loss_kg FLOAT,
+                fitness_level VARCHAR(24),
+                available_equipment_json TEXT,
+                unit_system VARCHAR(16),
+                custom_calorie_target INTEGER,
+                step_goal INTEGER,
+                updated_at DATETIME
+            );
+            INSERT INTO user_profile VALUES (
+                1, 'Matt', 'male', 32, 175.3, 127.0, 95.0, 'light', 0.5,
+                'beginner', '["bodyweight"]', 'imperial', NULL, 8000, '2026-12-15T12:00:00'
+            );
+            CREATE TABLE weight_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recorded_date VARCHAR(10),
+                weight_kg FLOAT,
+                note VARCHAR(240),
+                created_at DATETIME
+            );
+            INSERT INTO weight_entries (recorded_date, weight_kg, note, created_at)
+            VALUES ('2026-12-15', 127.0, 'start', '2026-12-15T12:00:00');
+            CREATE TABLE day_preferences (
+                day_of_week INTEGER PRIMARY KEY,
+                intensity VARCHAR(16),
+                preferred_focus VARCHAR(24)
+            );
+            INSERT INTO day_preferences VALUES (0, 'heavy', 'strength');
+            CREATE TABLE daily_health_metrics (
+                metric_date VARCHAR(10) PRIMARY KEY,
+                steps INTEGER,
+                avg_heart_rate INTEGER,
+                min_heart_rate INTEGER,
+                max_heart_rate INTEGER,
+                resting_heart_rate INTEGER,
+                calories_burned INTEGER,
+                source VARCHAR(24),
+                synced_at DATETIME
+            );
+            INSERT INTO daily_health_metrics VALUES (
+                '2026-12-15', 5176, 90, 66, 132, 76, 2150, 'google_health', '2026-12-15T12:00:00'
+            );
+            """
+        )
+        raw.commit()
+        raw.close()
+
+        eng = create_engine(f"sqlite:///{db_path}")
+        run_sqlite_migrations(eng)
+        # Running a second time must remain idempotent
+        run_sqlite_migrations(eng)
+
+        with eng.connect() as conn:
+            prof = conn.execute(
+                text("SELECT user_id, name, goal_weight_kg FROM user_profile")
+            ).fetchone()
+            assert prof == (1, "Matt", 95.0)
+            w = conn.execute(text("SELECT user_id, weight_kg FROM weight_entries")).fetchone()
+            assert w == (1, 127.0)
+            dp = conn.execute(
+                text("SELECT user_id, day_of_week, intensity FROM day_preferences")
+            ).fetchone()
+            assert dp == (1, 0, "heavy")
+            hm = conn.execute(
+                text("SELECT user_id, metric_date, steps, calories_burned FROM daily_health_metrics")
+            ).fetchone()
+            assert hm == (1, "2026-12-15", 5176, 2150)
+        eng.dispose()
+
+
+
 
 
