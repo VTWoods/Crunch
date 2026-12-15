@@ -215,3 +215,26 @@ def test_weight_logging_upsert_and_profile_sync(client: TestClient) -> None:
     profile = client.get("/api/profile").json()
     assert profile["weight_kg"] == 88.0
 
+
+def test_exercise_youtube_links(client: TestClient) -> None:
+    exercises = client.get("/api/exercises").json()
+    jj = next(e for e in exercises if e["slug"] == "jumping-jacks")
+    assert jj["video_url"] is None
+    assert "youtube.com/results?search_query=" in jj["youtube_url"]
+    assert "Jumping+Jacks" in jj["youtube_url"]
+
+    custom_url = "https://www.youtube.com/watch?v=c4DAnQ6DtF8"
+    updated = client.patch(
+        f"/api/exercises/{jj['id']}", json={"video_url": custom_url}
+    )
+    assert updated.status_code == 200
+    assert updated.json()["video_url"] == custom_url
+    assert updated.json()["youtube_url"] == custom_url
+
+    # Clearing custom URL restores automatic tutorial search URL
+    cleared = client.patch(f"/api/exercises/{jj['id']}", json={"video_url": ""})
+    assert cleared.status_code == 200
+    assert cleared.json()["video_url"] is None
+    assert "youtube.com/results?search_query=" in cleared.json()["youtube_url"]
+
+

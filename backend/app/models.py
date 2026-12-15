@@ -94,6 +94,7 @@ class Exercise(Base):
     unit_label: Mapped[str] = mapped_column(String(16), default="reps")
     met_value: Mapped[float] = mapped_column(Float, default=5.0)
     instructions: Mapped[str] = mapped_column(Text, default="")
+    video_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     is_selected: Mapped[bool] = mapped_column(Boolean, default=True)
     is_custom: Mapped[bool] = mapped_column(Boolean, default=False)
 

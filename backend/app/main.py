@@ -5,12 +5,13 @@ import re
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from .config import settings
@@ -26,6 +27,7 @@ from .schemas import (
     ExerciseCreate,
     ExerciseResponse,
     ExerciseToggleBatch,
+    ExerciseUpdate,
     FoodItemEstimate,
     GenerateScheduleRequest,
     HistoryDay,
@@ -112,6 +114,26 @@ def _serialize_meal(meal: MealLog) -> MealResponse:
     )
 
 
+def _normalize_video_url(raw: str | None) -> str | None:
+    if not raw or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+        raise HTTPException(
+            status_code=400, detail="Video URL must start with http:// or https://."
+        )
+    return cleaned
+
+
+def _youtube_url_for_exercise(ex: Exercise) -> str:
+    if ex.video_url and (
+        ex.video_url.startswith("https://") or ex.video_url.startswith("http://")
+    ):
+        return ex.video_url
+    query = quote_plus(f"how to do {ex.name} proper form")
+    return f"https://www.youtube.com/results?search_query={query}"
+
+
 def _serialize_exercise(ex: Exercise, weight_kg: float) -> ExerciseResponse:
     _, est_cal = estimate_exercise_duration_and_burn(
         ex, ex.base_sets, ex.base_amount, weight_kg
@@ -130,6 +152,8 @@ def _serialize_exercise(ex: Exercise, weight_kg: float) -> ExerciseResponse:
         unit_label=ex.unit_label,
         met_value=ex.met_value,
         instructions=ex.instructions,
+        video_url=ex.video_url,
+        youtube_url=_youtube_url_for_exercise(ex),
         is_selected=ex.is_selected,
         is_custom=ex.is_custom,
         estimated_calories_per_session=est_cal,
@@ -148,6 +172,8 @@ def _serialize_scheduled(entry: ScheduledWorkout) -> ScheduledWorkoutResponse:
         muscle_group=ex.muscle_group,
         equipment=ex.equipment,
         instructions=ex.instructions,
+        video_url=ex.video_url,
+        youtube_url=_youtube_url_for_exercise(ex),
         sets=entry.sets,
         amount=entry.amount,
         unit_label=entry.unit_label,
@@ -265,9 +291,20 @@ def _build_weekly_schedule(db: Session, week_start_date: date) -> WeeklySchedule
     )
 
 
+def _ensure_schema_migrations() -> None:
+    """Apply lightweight additive column migrations for existing SQLite databases."""
+    if not settings.database_url.startswith("sqlite"):
+        return
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(exercises)")).fetchall()}
+        if "video_url" not in cols:
+            conn.execute(text("ALTER TABLE exercises ADD COLUMN video_url VARCHAR(500)"))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _ensure_schema_migrations()
     with SessionLocal() as db:
         seed_initial_data(db)
         # Auto-generate an initial schedule for the current week if empty
@@ -598,12 +635,27 @@ def create_custom_exercise(
         unit_label=payload.unit_label,
         met_value=payload.met_value,
         instructions=payload.instructions,
+        video_url=_normalize_video_url(payload.video_url),
         is_selected=payload.is_selected,
         is_custom=True,
     )
     db.add(ex)
     db.commit()
     db.refresh(ex)
+    return _serialize_exercise(ex, profile.weight_kg)
+
+
+@app.patch("/api/exercises/{exercise_id}", response_model=ExerciseResponse)
+def update_exercise(
+    exercise_id: int, payload: ExerciseUpdate, db: Session = Depends(get_db)
+) -> ExerciseResponse:
+    ex = db.get(Exercise, exercise_id)
+    if ex is None:
+        raise HTTPException(status_code=404, detail="Exercise not found.")
+    ex.video_url = _normalize_video_url(payload.video_url)
+    db.commit()
+    db.refresh(ex)
+    profile = _get_or_init_profile(db)
     return _serialize_exercise(ex, profile.weight_kg)
 
 

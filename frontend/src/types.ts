@@ -109,6 +109,8 @@ export interface Exercise {
   unit_label: string;
   met_value: number;
   instructions: string;
+  video_url: string | null;
+  youtube_url: string;
   is_selected: boolean;
   is_custom: boolean;
   estimated_calories_per_session: number;
@@ -130,6 +132,8 @@ export interface ScheduledWorkout {
   muscle_group: string;
   equipment: string;
   instructions: string;
+  video_url: string | null;
+  youtube_url: string;
   sets: number;
   amount: number;
   unit_label: string;

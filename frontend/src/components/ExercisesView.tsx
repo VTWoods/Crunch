@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Check, Dumbbell, Flame, Plus, Search, Trash2 } from "lucide-react";
+import { Check, Dumbbell, Flame, Link2, Plus, Search, Trash2, Youtube } from "lucide-react";
 import { api } from "../api";
 import type { Exercise, ExerciseCategory, FitnessLevel, PrescriptionType } from "../types";
 
@@ -38,6 +38,12 @@ export const ExercisesView: React.FC<ExercisesViewProps> = ({ exercises, onRefre
   const [baseAmount, setBaseAmount] = useState(12);
   const [metValue, setMetValue] = useState(6.0);
   const [instructions, setInstructions] = useState("");
+  const [videoUrl, setVideoUrl] = useState("");
+
+  // Inline custom YouTube URL editor per exercise
+  const [editingVideoId, setEditingVideoId] = useState<number | null>(null);
+  const [editingVideoUrl, setEditingVideoUrl] = useState("");
+  const [videoError, setVideoError] = useState<string | null>(null);
 
   const selectedCount = useMemo(
     () => exercises.filter((e) => e.is_selected).length,
@@ -83,12 +89,26 @@ export const ExercisesView: React.FC<ExercisesViewProps> = ({ exercises, onRefre
       unit_label: unitLabel,
       met_value: metValue,
       instructions: instructions.trim(),
+      video_url: videoUrl.trim() || null,
       is_selected: true,
     });
     setName("");
     setInstructions("");
+    setVideoUrl("");
     setShowCreate(false);
     await onRefresh();
+  };
+
+  const handleSaveVideoUrl = async (id: number) => {
+    setVideoError(null);
+    try {
+      await api.updateExerciseVideo(id, editingVideoUrl.trim() || null);
+      setEditingVideoId(null);
+      setEditingVideoUrl("");
+      await onRefresh();
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : "Invalid video URL.");
+    }
   };
 
   const handleDelete = async (id: number) => {
@@ -230,6 +250,14 @@ export const ExercisesView: React.FC<ExercisesViewProps> = ({ exercises, onRefre
             />
           </div>
 
+          <input
+            type="url"
+            value={videoUrl}
+            onChange={(e) => setVideoUrl(e.target.value)}
+            placeholder="Optional YouTube video URL (leave blank for automatic YouTube form tutorial link)"
+            className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-white placeholder:text-slate-500"
+          />
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -363,16 +391,76 @@ export const ExercisesView: React.FC<ExercisesViewProps> = ({ exercises, onRefre
               <p className="text-xs text-slate-400 leading-relaxed">{ex.instructions}</p>
             )}
 
-            <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800/70">
+            {editingVideoId === ex.id && (
+              <div className="rounded-xl bg-slate-950/85 border border-slate-800 p-2.5 space-y-2">
+                <input
+                  type="url"
+                  value={editingVideoUrl}
+                  onChange={(e) => setEditingVideoUrl(e.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=... (blank resets to auto)"
+                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+                {videoError && <p className="text-[11px] text-rose-300">{videoError}</p>}
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingVideoId(null);
+                      setVideoError(null);
+                    }}
+                    className="rounded-lg px-2.5 py-1 text-[11px] text-slate-400 hover:bg-slate-800 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveVideoUrl(ex.id)}
+                    className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 cursor-pointer"
+                  >
+                    Save Link
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-slate-800/70">
               <span className="text-slate-300 font-medium">
                 Base:{" "}
                 {ex.unit_label === "min" && ex.base_sets === 1
                   ? `${ex.base_amount} min`
                   : `${ex.base_sets} × ${ex.base_amount} ${ex.unit_label}`}
               </span>
-              <span className="text-amber-300 font-medium flex items-center gap-1">
-                <Flame className="w-3.5 h-3.5" />~{ex.estimated_calories_per_session} kcal
-              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={ex.youtube_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 px-2 py-1 text-[11px] font-semibold text-rose-300 transition"
+                >
+                  <Youtube className="w-3.5 h-3.5" />
+                  Watch Form
+                </a>
+                <button
+                  type="button"
+                  title="Pin a specific YouTube video URL"
+                  onClick={() => {
+                    setEditingVideoId(editingVideoId === ex.id ? null : ex.id);
+                    setEditingVideoUrl(ex.video_url ?? "");
+                    setVideoError(null);
+                  }}
+                  className={`p-1 rounded-lg border transition cursor-pointer ${
+                    ex.video_url
+                      ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                  }`}
+                  aria-label={`Set custom video link for ${ex.name}`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-amber-300 font-medium flex items-center gap-1">
+                  <Flame className="w-3.5 h-3.5" />~{ex.estimated_calories_per_session} kcal
+                </span>
+              </div>
             </div>
           </div>
         ))}

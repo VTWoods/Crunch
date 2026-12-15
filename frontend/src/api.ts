@@ -106,6 +106,8 @@ export const api = {
   listExercises: () => request<Exercise[]>("/api/exercises"),
   toggleExercise: (id: number) =>
     request<Exercise>(`/api/exercises/${id}/toggle`, { method: "PATCH" }),
+  updateExerciseVideo: (id: number, videoUrl: string | null) =>
+    request<Exercise>(`/api/exercises/${id}`, jsonInit("PATCH", { video_url: videoUrl })),
   createExercise: (payload: {
     name: string;
     category: ExerciseCategory;
@@ -118,6 +120,7 @@ export const api = {
     unit_label: string;
     met_value: number;
     instructions: string;
+    video_url?: string | null;
     is_selected: boolean;
   }) => request<Exercise>("/api/exercises", jsonInit("POST", payload)),
   deleteExercise: (id: number) =>

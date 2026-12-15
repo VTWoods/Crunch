@@ -168,7 +168,12 @@ class ExerciseCreate(BaseModel):
     unit_label: str = Field(default="reps", min_length=1, max_length=16)
     met_value: float = Field(default=5.0, ge=1.5, le=16.0)
     instructions: str = Field(default="", max_length=500)
+    video_url: str | None = Field(default=None, max_length=500)
     is_selected: bool = True
+
+
+class ExerciseUpdate(BaseModel):
+    video_url: str | None = Field(default=None, max_length=500)
 
 
 class ExerciseResponse(BaseModel):
@@ -185,6 +190,8 @@ class ExerciseResponse(BaseModel):
     unit_label: str
     met_value: float
     instructions: str
+    video_url: str | None
+    youtube_url: str
     is_selected: bool
     is_custom: bool
     estimated_calories_per_session: int
@@ -229,6 +236,8 @@ class ScheduledWorkoutResponse(BaseModel):
     muscle_group: str
     equipment: str
     instructions: str
+    video_url: str | None
+    youtube_url: str
     sets: int
     amount: int
     unit_label: str

@@ -10,6 +10,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Trash2,
+  Youtube,
 } from "lucide-react";
 import { api } from "../api";
 import type {
@@ -387,6 +388,16 @@ export const WeeklyPlanView: React.FC<WeeklyPlanViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 self-end sm:self-center">
+                      <a
+                        href={w.youtube_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Watch how to do ${w.exercise_name} on YouTube`}
+                        className="inline-flex items-center gap-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 px-2 py-1 text-[11px] font-semibold text-rose-300 transition"
+                      >
+                        <Youtube className="w-3.5 h-3.5" />
+                        Form
+                      </a>
                       {w.unit_label !== "min" && (
                         <div className="flex items-center gap-1 rounded-xl bg-slate-950/80 border border-slate-800 px-1.5 py-1 text-[11px]">
                           <button
