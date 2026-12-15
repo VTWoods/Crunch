@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   CalendarDays,
   Camera,
   Dumbbell,
   Loader2,
-  UserCircle2,
+  MoreVertical,
+  Settings,
   Zap,
 } from "lucide-react";
 import { api, localIsoDate, mondayIsoDate } from "./api";
@@ -24,18 +25,26 @@ import { WeeklyPlanView } from "./components/WeeklyPlanView";
 import { ExercisesView } from "./components/ExercisesView";
 import { ProfileView } from "./components/ProfileView";
 
-type TabId = "today" | "food" | "plan" | "exercises" | "profile";
+export type TabId = "today" | "food" | "plan" | "exercises" | "settings";
+type MainTabId = Exclude<TabId, "settings">;
 
-const NAV_ITEMS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const NAV_ITEMS: {
+  id: MainTabId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
   { id: "today", label: "Today", icon: Activity },
   { id: "food", label: "Food", icon: Camera },
   { id: "plan", label: "Plan", icon: CalendarDays },
   { id: "exercises", label: "Exercises", icon: Dumbbell },
-  { id: "profile", label: "Physique", icon: UserCircle2 },
 ];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>("today");
+  const [previousTab, setPreviousTab] = useState<MainTabId>("today");
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
   const [selectedDate, setSelectedDate] = useState<string>(() => localIsoDate());
   const [weekStart, setWeekStart] = useState<string>(() => mondayIsoDate());
 
@@ -75,6 +84,32 @@ export default function App() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  const navigateTo = (tab: TabId) => {
+    if (tab === "settings" && activeTab !== "settings") {
+      setPreviousTab(activeTab);
+    }
+    setActiveTab(tab);
+    setMenuOpen(false);
+  };
 
   const handleDateChange = async (newDate: string) => {
     setSelectedDate(newDate);
@@ -122,7 +157,7 @@ export default function App() {
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id)}
+                onClick={() => navigateTo(id)}
                 className={`w-full flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-medium transition cursor-pointer ${
                   active
                     ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
@@ -151,95 +186,155 @@ export default function App() {
         )}
       </aside>
 
-      {/* Mobile Top Bar */}
-      <header className="md:hidden sticky top-0 z-30 backdrop-blur-md bg-[#090d16]/85 border-b border-slate-800/70 px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 flex items-center justify-center">
-            <Zap className="w-4 h-4 text-slate-950 fill-slate-950" />
-          </div>
-          <span className="text-base font-extrabold tracking-tight text-white">Crunch</span>
-        </div>
-        {dashboard && (
-          <span className="rounded-full bg-slate-900 border border-slate-800 px-3 py-1 text-xs font-semibold text-emerald-300">
-            {dashboard.daily_meals.total_calories} /{" "}
-            {dashboard.profile.targets.daily_calorie_target} kcal
-          </span>
-        )}
-      </header>
+      {/* Main Column */}
+      <div className="flex-1 md:pl-64 flex flex-col min-h-screen">
+        {/* Top Bar (Mobile & Desktop) with Three-Dot Menu at Top Right */}
+        <header className="sticky top-0 z-30 backdrop-blur-md bg-[#090d16]/85 border-b border-slate-800/70">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="md:hidden w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 flex items-center justify-center">
+                <Zap className="w-4 h-4 text-slate-950 fill-slate-950" />
+              </div>
+              <span className="md:hidden text-base font-extrabold tracking-tight text-white">
+                Crunch
+              </span>
+              <span className="hidden md:inline text-xs font-medium uppercase tracking-wider text-slate-400">
+                {activeTab === "settings"
+                  ? "Settings"
+                  : NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? "Today"}
+              </span>
+            </div>
 
-      {/* Main Content */}
-      <main className="flex-1 md:pl-64 pb-24 md:pb-10">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">
-          {loading ? (
-            <div className="flex flex-col items-center justify-center py-24 gap-3 text-slate-400">
-              <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
-              <p className="text-sm">Loading Crunch...</p>
+            <div className="flex items-center gap-2.5">
+              {dashboard && (
+                <span className="md:hidden rounded-full bg-slate-900 border border-slate-800 px-3 py-1 text-xs font-semibold text-emerald-300">
+                  {dashboard.daily_meals.total_calories} /{" "}
+                  {dashboard.profile.targets.daily_calorie_target} kcal
+                </span>
+              )}
+
+              {/* Three-Dot Overflow Menu */}
+              <div className="relative" ref={menuRef}>
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen((open) => !open)}
+                  aria-label="More options"
+                  aria-expanded={menuOpen}
+                  aria-haspopup="menu"
+                  className={`p-2 rounded-xl border transition cursor-pointer ${
+                    menuOpen || activeTab === "settings"
+                      ? "bg-slate-800 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-900/80 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700"
+                  }`}
+                >
+                  <MoreVertical className="w-5 h-5" />
+                </button>
+
+                {menuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 rounded-2xl bg-[#101828] border border-slate-700/80 shadow-2xl shadow-black/70 py-1.5 z-50"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => navigateTo("settings")}
+                      className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition cursor-pointer ${
+                        activeTab === "settings"
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "text-slate-200 hover:bg-slate-800/80"
+                      }`}
+                    >
+                      <Settings className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                      <div>
+                        <div className="text-sm font-semibold">Settings</div>
+                        <div className="text-[11px] text-slate-400">
+                          Physique, calorie target &amp; units
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-          ) : error ? (
-            <div className="glass-card rounded-3xl p-6 text-center space-y-3">
-              <p className="text-sm text-rose-300 font-medium">{error}</p>
-              <button
-                type="button"
-                onClick={() => void loadAll()}
-                className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 cursor-pointer"
-              >
-                Retry
-              </button>
-            </div>
-          ) : (
-            <>
-              {activeTab === "today" && dashboard && (
-                <DashboardView
-                  data={dashboard}
-                  weightEntries={weightEntries}
-                  onToggleWorkout={handleToggleWorkout}
-                  onRefresh={loadAll}
-                  onNavigate={setActiveTab}
-                />
-              )}
-              {activeTab === "food" && dailyMeals && dashboard && (
-                <FoodLoggerView
-                  selectedDate={selectedDate}
-                  onDateChange={handleDateChange}
-                  dailyMeals={dailyMeals}
-                  geminiConfigured={dashboard.gemini_configured}
-                  onMealsChanged={loadAll}
-                />
-              )}
-              {activeTab === "plan" && schedule && (
-                <WeeklyPlanView
-                  schedule={schedule}
-                  preferences={preferences}
-                  exercises={exercises}
-                  onWeekChange={handleWeekChange}
-                  onRefresh={loadAll}
-                />
-              )}
-              {activeTab === "exercises" && (
-                <ExercisesView exercises={exercises} onRefresh={loadAll} />
-              )}
-              {activeTab === "profile" && dashboard && (
-                <ProfileView
-                  profile={dashboard.profile}
-                  weightEntries={weightEntries}
-                  onRefresh={loadAll}
-                />
-              )}
-            </>
-          )}
-        </div>
-      </main>
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <main className="flex-1 pb-24 md:pb-10">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">
+            {loading ? (
+              <div className="flex flex-col items-center justify-center py-24 gap-3 text-slate-400">
+                <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
+                <p className="text-sm">Loading Crunch...</p>
+              </div>
+            ) : error ? (
+              <div className="glass-card rounded-3xl p-6 text-center space-y-3">
+                <p className="text-sm text-rose-300 font-medium">{error}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadAll()}
+                  className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <>
+                {activeTab === "today" && dashboard && (
+                  <DashboardView
+                    data={dashboard}
+                    weightEntries={weightEntries}
+                    onToggleWorkout={handleToggleWorkout}
+                    onRefresh={loadAll}
+                    onNavigate={navigateTo}
+                  />
+                )}
+                {activeTab === "food" && dailyMeals && dashboard && (
+                  <FoodLoggerView
+                    selectedDate={selectedDate}
+                    onDateChange={handleDateChange}
+                    dailyMeals={dailyMeals}
+                    geminiConfigured={dashboard.gemini_configured}
+                    onMealsChanged={loadAll}
+                  />
+                )}
+                {activeTab === "plan" && schedule && (
+                  <WeeklyPlanView
+                    schedule={schedule}
+                    preferences={preferences}
+                    exercises={exercises}
+                    onWeekChange={handleWeekChange}
+                    onRefresh={loadAll}
+                  />
+                )}
+                {activeTab === "exercises" && (
+                  <ExercisesView exercises={exercises} onRefresh={loadAll} />
+                )}
+                {activeTab === "settings" && dashboard && (
+                  <ProfileView
+                    profile={dashboard.profile}
+                    weightEntries={weightEntries}
+                    onRefresh={loadAll}
+                    onBack={() => navigateTo(previousTab)}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        </main>
+      </div>
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 backdrop-blur-xl bg-[#0c1220]/95 border-t border-slate-800/80 safe-bottom">
-        <div className="grid grid-cols-5 px-1 pt-1.5">
+        <div className="grid grid-cols-4 px-1 pt-1.5">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id)}
+                onClick={() => navigateTo(id)}
                 className={`flex flex-col items-center gap-0.5 py-1.5 rounded-xl transition cursor-pointer ${
                   active ? "text-emerald-400" : "text-slate-400"
                 }`}

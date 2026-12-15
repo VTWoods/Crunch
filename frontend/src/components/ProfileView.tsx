@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Scale, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Scale, Sparkles, Trash2 } from "lucide-react";
 import { api, localIsoDate } from "../api";
 import type {
   ActivityLevel,
@@ -14,6 +14,7 @@ interface ProfileViewProps {
   profile: Profile;
   weightEntries: WeightEntry[];
   onRefresh: () => Promise<void>;
+  onBack?: () => void;
 }
 
 const EQUIPMENT_LIST = [
@@ -38,6 +39,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   weightEntries,
   onRefresh,
+  onBack,
 }) => {
   const [unit, setUnit] = useState<UnitSystem>(profile.unit_system);
   const [name, setName] = useState(profile.name);
@@ -184,10 +186,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-white tracking-tight">Physique &amp; Calorie Target</h1>
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-emerald-300 mb-1.5 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
+            </button>
+          )}
+          <h1 className="text-2xl font-bold text-white tracking-tight">Settings</h1>
           <p className="text-xs text-slate-400">
-            Crunch calculates your BMR, TDEE, safe calorie deficit, and macros from your body
-            metrics
+            Configure your physique, daily calorie target, equipment, and weight history
           </p>
         </div>
 

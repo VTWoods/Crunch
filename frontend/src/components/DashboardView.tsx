@@ -19,7 +19,7 @@ interface DashboardViewProps {
   weightEntries: WeightEntry[];
   onToggleWorkout: (workout: ScheduledWorkout) => Promise<void>;
   onRefresh: () => Promise<void>;
-  onNavigate: (tab: "today" | "food" | "plan" | "exercises" | "profile") => void;
+  onNavigate: (tab: "today" | "food" | "plan" | "exercises" | "settings") => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
