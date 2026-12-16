@@ -106,6 +106,11 @@ class AnalyzePhotoResponse(FoodPhotoEstimate):
     photo_url: str | None = None
 
 
+class AnalyzeTextRequest(BaseModel):
+    description: str = Field(min_length=2, max_length=600)
+    meal_type: MealType = "lunch"
+
+
 class MealCreate(BaseModel):
     meal_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     meal_type: MealType = "lunch"
@@ -118,7 +123,7 @@ class MealCreate(BaseModel):
     portion_notes: str | None = None
     items: list[FoodItemEstimate] = Field(default_factory=list)
     photo_filename: str | None = None
-    source: Literal["photo", "manual"] = "manual"
+    source: Literal["photo", "text", "manual"] = "manual"
 
 
 class MealUpdate(BaseModel):

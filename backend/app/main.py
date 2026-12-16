@@ -31,6 +31,7 @@ from .models import (
 )
 from .schemas import (
     AnalyzePhotoResponse,
+    AnalyzeTextRequest,
     CurrentUserResponse,
     DailyHealthMetricResponse,
     DailyHealthMetricUpsert,
@@ -63,7 +64,11 @@ from .schemas import (
 )
 from .services.auth import get_current_user
 from .services.exercise_catalog import ensure_user_initialized, seed_exercise_catalog
-from .services.food_vision import analyze_food_photo, cleanup_expired_meal_photos
+from .services.food_vision import (
+    analyze_food_photo,
+    analyze_food_text,
+    cleanup_expired_meal_photos,
+)
 from .services.google_health import (
     GOOGLE_HEALTH_SCOPES,
     build_auth_url,
@@ -795,6 +800,14 @@ async def analyze_meal_photo_endpoint(
 ) -> AnalyzePhotoResponse:
     raw = await photo.read()
     return analyze_food_photo(raw, meal_type=meal_type, user_note=note)
+
+
+@app.post("/api/meals/analyze-text", response_model=AnalyzePhotoResponse)
+def analyze_meal_text_endpoint(
+    payload: AnalyzeTextRequest,
+    _current_user: User = Depends(get_current_user),
+) -> AnalyzePhotoResponse:
+    return analyze_food_text(payload.description, meal_type=payload.meal_type)
 
 
 @app.get("/api/meals", response_model=DailyMealsResponse)

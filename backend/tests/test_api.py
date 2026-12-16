@@ -144,6 +144,56 @@ def test_meals_crud_and_photo_analysis(client: TestClient) -> None:
     assert del_res.status_code == 200
 
 
+def test_food_text_analysis(client: TestClient) -> None:
+    mock_estimate = FoodPhotoEstimate(
+        meal_name="Eggs & Buttered Sourdough Toast",
+        estimated_calories=410,
+        protein_g=21.0,
+        carbs_g=34.0,
+        fat_g=20.0,
+        confidence="high",
+        portion_notes="2 large eggs scrambled with 1 tsp butter and 2 slices sourdough toast.",
+        items=[
+            FoodItemEstimate(
+                name="Scrambled eggs",
+                portion="2 large",
+                calories=180,
+                protein_g=13.0,
+                carbs_g=2.0,
+                fat_g=13.0,
+            ),
+            FoodItemEstimate(
+                name="Sourdough toast with butter",
+                portion="2 slices",
+                calories=230,
+                protein_g=8.0,
+                carbs_g=32.0,
+                fat_g=7.0,
+            ),
+        ],
+    )
+
+    mock_interaction = MagicMock()
+    mock_interaction.output_text = mock_estimate.model_dump_json()
+
+    with patch("app.services.food_vision.genai.Client") as mock_client_cls:
+        mock_client_cls.return_value.interactions.create.return_value = mock_interaction
+        res = client.post(
+            "/api/meals/analyze-text",
+            json={
+                "description": "2 scrambled eggs and 2 slices of sourdough toast with butter",
+                "meal_type": "breakfast",
+            },
+        )
+
+    assert res.status_code == 200
+    est = res.json()
+    assert est["meal_name"] == "Eggs & Buttered Sourdough Toast"
+    assert est["estimated_calories"] == 410
+    assert est["photo_url"] is None
+    assert len(est["items"]) == 2
+
+
 def test_day_preferences_and_weekly_schedule_generation(client: TestClient) -> None:
     # Configure Mon=heavy, Tue=rest, Wed=light, Thu=rest, Fri=heavy, Sat=moderate, Sun=rest
     pref_res = client.put(

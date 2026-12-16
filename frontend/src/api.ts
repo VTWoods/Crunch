@@ -123,6 +123,12 @@ export const api = {
     });
   },
 
+  analyzeFoodText: (description: string, mealType: MealType) =>
+    request<AnalyzePhotoResponse>(
+      "/api/meals/analyze-text",
+      jsonInit("POST", { description: description.trim(), meal_type: mealType })
+    ),
+
   createMeal: (payload: {
     meal_date: string;
     meal_type: MealType;
@@ -135,7 +141,7 @@ export const api = {
     portion_notes?: string | null;
     items?: FoodItemEstimate[];
     photo_filename?: string | null;
-    source: "photo" | "manual";
+    source: "photo" | "text" | "manual";
   }) => request<Meal>("/api/meals", jsonInit("POST", payload)),
 
   deleteMeal: (id: number) => request<{ deleted: number }>(`/api/meals/${id}`, { method: "DELETE" }),

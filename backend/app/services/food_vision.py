@@ -124,6 +124,70 @@ def analyze_food_photo(
     )
 
 
+def analyze_food_text(
+    description: str,
+    meal_type: str = "lunch",
+) -> AnalyzePhotoResponse:
+    """Estimate calories and macronutrients from a free-text meal description using Gemini."""
+    if not settings.gemini_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "GEMINI_API_KEY is not configured on the server. "
+                "Set GEMINI_API_KEY in your environment to enable AI food estimation."
+            ),
+        )
+
+    cleaned = description.strip()
+    if len(cleaned) < 2:
+        raise HTTPException(status_code=400, detail="Please enter a food description to estimate.")
+
+    prompt = (
+        "You are a precise registered dietitian estimating calories and macronutrients from a "
+        "user's text description of a meal they ate or are about to eat.\n"
+        f"Meal slot: {meal_type}.\n"
+        f"Food description: {cleaned}\n\n"
+        "Instructions:\n"
+        "1. Break the description into each distinct food item, side, topping, sauce, oil, or drink.\n"
+        "2. Use exact quantities when given; when omitted, assume standard USDA / restaurant serving sizes "
+        "and state those assumptions clearly in portion_notes.\n"
+        "3. Ensure total estimated_calories and total macros closely match the sum of the itemized list.\n"
+        "4. Give a concise, clean meal_name summarizing the entry.\n"
+        "5. If the text does not describe food or drink, return estimated_calories=0, confidence='low', "
+        "an empty items list, and explain why in portion_notes.\n"
+    )
+
+    try:
+        client = genai.Client(api_key=settings.gemini_api_key)
+        interaction = client.interactions.create(
+            model=settings.gemini_model,
+            input=prompt,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": FoodPhotoEstimate.model_json_schema(),
+            },
+            store=False,
+        )
+        raw_text = interaction.output_text
+        if not raw_text:
+            raise ValueError("Empty response from Gemini model.")
+        estimate = FoodPhotoEstimate.model_validate_json(raw_text)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Gemini food text analysis failed: {exc}",
+        ) from exc
+
+    return AnalyzePhotoResponse(
+        **estimate.model_dump(),
+        photo_filename=None,
+        photo_url=None,
+    )
+
+
 def cleanup_expired_meal_photos(
     db: Session,
     uploads_dir: Path | None = None,

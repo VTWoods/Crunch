@@ -63,6 +63,7 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [estimate, setEstimate] = useState<AnalyzePhotoResponse | null>(null);
+  const [estimateSource, setEstimateSource] = useState<"photo" | "text">("photo");
 
   useEffect(() => {
     const syncMealByTime = () => {
@@ -90,6 +91,7 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
     try {
       const result = await api.analyzeFoodPhoto(file, mealType, photoNote);
       setEstimate(result);
+      setEstimateSource("photo");
       setDraftName(result.meal_name);
       setDraftCalories(String(result.estimated_calories));
       setDraftProtein(String(Math.round(result.protein_g)));
@@ -103,7 +105,33 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
     }
   };
 
-  const handleSaveMeal = async (source: "photo" | "manual") => {
+  const handleAnalyzeText = async (textOverride?: string) => {
+    const desc = (textOverride ?? photoNote).trim();
+    if (desc.length < 2) {
+      setError("Describe what you ate (e.g. '2 eggs, toast with butter, latte') to estimate calories.");
+      return;
+    }
+    setError(null);
+    setAnalyzing(true);
+    setEstimate(null);
+    try {
+      const result = await api.analyzeFoodText(desc, mealType);
+      setEstimate(result);
+      setEstimateSource("text");
+      setDraftName(result.meal_name);
+      setDraftCalories(String(result.estimated_calories));
+      setDraftProtein(String(Math.round(result.protein_g)));
+      setDraftCarbs(String(Math.round(result.carbs_g)));
+      setDraftFat(String(Math.round(result.fat_g)));
+      setManualOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not estimate calories from text.");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleSaveMeal = async (source: "photo" | "text" | "manual") => {
     const kcal = parseInt(draftCalories, 10);
     if (!draftName.trim() || Number.isNaN(kcal) || kcal < 0) {
       setError("Please enter a meal name and valid calorie count.");
@@ -111,6 +139,7 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
     }
     setSaving(true);
     setError(null);
+    const hasAiEstimate = source !== "manual" && estimate !== null;
     try {
       await api.createMeal({
         meal_date: selectedDate,
@@ -120,10 +149,10 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
         protein_g: parseFloat(draftProtein) || 0,
         carbs_g: parseFloat(draftCarbs) || 0,
         fat_g: parseFloat(draftFat) || 0,
-        confidence: source === "photo" ? estimate?.confidence : null,
-        portion_notes: source === "photo" ? estimate?.portion_notes : null,
-        items: source === "photo" && estimate ? estimate.items : [],
-        photo_filename: source === "photo" ? estimate?.photo_filename : null,
+        confidence: hasAiEstimate ? estimate.confidence : null,
+        portion_notes: hasAiEstimate ? estimate.portion_notes : null,
+        items: hasAiEstimate ? estimate.items : [],
+        photo_filename: source === "photo" && estimate ? estimate.photo_filename : null,
         source,
       });
       setEstimate(null);
@@ -194,7 +223,7 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-base font-semibold text-white">Snap &amp; Estimate Calories</h2>
+            <h2 className="text-base font-semibold text-white">Estimate Calories with AI</h2>
           </div>
           <div className="flex gap-1.5">
             {MEAL_TYPES.map((m) => (
@@ -217,13 +246,29 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
           </div>
         </div>
 
-        <input
-          type="text"
-          value={photoNote}
-          onChange={(e) => setPhotoNote(e.target.value)}
-          placeholder="Optional hint for better accuracy (e.g. 'olive oil on salad', 'half portion', 'protein shake')"
-          className="w-full rounded-2xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
-        />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleAnalyzeText();
+          }}
+          className="flex flex-col sm:flex-row gap-2"
+        >
+          <input
+            type="text"
+            value={photoNote}
+            onChange={(e) => setPhotoNote(e.target.value)}
+            placeholder="Describe food to estimate (e.g. '2 eggs, toast with butter, latte') or add a photo hint"
+            className="flex-1 rounded-2xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={analyzing || photoNote.trim().length < 2}
+            className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/35 px-4 py-2.5 text-xs font-semibold text-sky-200 disabled:opacity-45 transition cursor-pointer flex-shrink-0"
+          >
+            {analyzing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            Estimate Text
+          </button>
+        </form>
 
         {/* Hidden native file inputs */}
         <input
@@ -408,7 +453,7 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => handleSaveMeal("photo")}
+                onClick={() => handleSaveMeal(estimateSource)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-semibold text-slate-950 transition cursor-pointer"
               >
                 <Check className="w-4 h-4" />
@@ -421,15 +466,26 @@ export const FoodLoggerView: React.FC<FoodLoggerViewProps> = ({
         {/* Manual Entry Form */}
         {manualOpen && (
           <div className="rounded-2xl border border-slate-800 bg-slate-950/75 p-4 space-y-3">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Manual Food Entry
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Manual Food Entry
+              </div>
+              <button
+                type="button"
+                disabled={analyzing || draftName.trim().length < 2}
+                onClick={() => void handleAnalyzeText(draftName)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/35 px-3 py-1.5 text-[11px] font-semibold text-sky-200 disabled:opacity-45 transition cursor-pointer"
+              >
+                {analyzing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                Estimate Calories with Gemini
+              </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
-                placeholder="Food or meal name"
+                placeholder="Food or meal description (e.g. 'turkey club sandwich and chips')"
                 className="rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"
               />
               <input
