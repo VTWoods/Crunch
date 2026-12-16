@@ -84,6 +84,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ? Math.round(loggedDeficits.reduce((sum, v) => sum + v, 0) / loggedDeficits.length)
       : null;
 
+  // Yesterday's final recap (uses last synced watch total burn + logged meals + steps + workouts)
+  const yesterdayHistory =
+    history_7d.length >= 2 ? history_7d[history_7d.length - 2] : null;
+  const yesterdayHealth = yesterdayHistory
+    ? healthByDate.get(yesterdayHistory.date) ?? null
+    : null;
+  const yesterdayWatchBurn = yesterdayHealth?.estimated_total_calories ?? null;
+  const yesterdayBurnFromWatch = yesterdayWatchBurn !== null && yesterdayWatchBurn > 0;
+  const yesterdayBurn = yesterdayBurnFromWatch ? yesterdayWatchBurn : profile.targets.tdee;
+  const yesterdayEaten = yesterdayHistory?.calories_in ?? 0;
+  const yesterdayHasMeals = yesterdayEaten > 0;
+  const yesterdayDeficit = yesterdayHasMeals ? yesterdayBurn - yesterdayEaten : null;
+  const yesterdayKcalPerUnit = profile.unit_system === "imperial" ? 3500 : 7700;
+  const yesterdayUnitLabel = profile.unit_system === "imperial" ? "lb" : "kg";
+  const yesterdayLabel = yesterdayHistory
+    ? new Date(`${yesterdayHistory.date}T12:00:00`).toLocaleDateString(undefined, {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+      })
+    : null;
+
   return (
     <div className="space-y-5">
       {/* Header greeting + quick snap */}
@@ -112,6 +134,76 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           to activate AI food photo calorie estimation. Manual logging and weekly workout planning
           are ready to use right now.
         </div>
+      )}
+
+      {/* Yesterday Recap Strip */}
+      {yesterdayHistory && (
+        <section className="glass-card rounded-2xl px-4 py-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Yesterday
+              </span>
+              {yesterdayLabel && (
+                <span className="text-xs text-slate-500">• {yesterdayLabel}</span>
+              )}
+            </div>
+            {yesterdayDeficit !== null ? (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  yesterdayDeficit >= 0
+                    ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
+                    : "bg-rose-500/15 text-rose-300 border border-rose-500/25"
+                }`}
+              >
+                {yesterdayDeficit >= 0
+                  ? `-${yesterdayDeficit.toLocaleString()} kcal deficit (-${(
+                      yesterdayDeficit / yesterdayKcalPerUnit
+                    ).toFixed(2)} ${yesterdayUnitLabel})`
+                  : `+${Math.abs(yesterdayDeficit).toLocaleString()} kcal surplus (+${(
+                      Math.abs(yesterdayDeficit) / yesterdayKcalPerUnit
+                    ).toFixed(2)} ${yesterdayUnitLabel})`}
+              </span>
+            ) : (
+              <span className="rounded-full bg-slate-800/90 border border-slate-700/80 px-2.5 py-0.5 text-[11px] text-slate-400">
+                No meals logged
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div className="rounded-xl bg-slate-900/70 border border-slate-800/80 px-3 py-2 flex items-center justify-between">
+              <span className="text-slate-400">Eaten</span>
+              <span className="font-semibold text-white">
+                {yesterdayHasMeals ? `${yesterdayEaten.toLocaleString()} kcal` : "—"}
+              </span>
+            </div>
+            <div className="rounded-xl bg-slate-900/70 border border-slate-800/80 px-3 py-2 flex items-center justify-between">
+              <span className="text-slate-400">
+                Burned {yesterdayBurnFromWatch ? "(Watch)" : "(Est)"}
+              </span>
+              <span className="font-semibold text-amber-300">
+                {yesterdayBurn.toLocaleString()} kcal
+              </span>
+            </div>
+            <div className="rounded-xl bg-slate-900/70 border border-slate-800/80 px-3 py-2 flex items-center justify-between">
+              <span className="text-slate-400">Steps</span>
+              <span className="font-semibold text-cyan-300">
+                {yesterdayHealth?.steps != null
+                  ? yesterdayHealth.steps.toLocaleString()
+                  : "—"}
+              </span>
+            </div>
+            <div className="rounded-xl bg-slate-900/70 border border-slate-800/80 px-3 py-2 flex items-center justify-between">
+              <span className="text-slate-400">Workouts</span>
+              <span className="font-semibold text-emerald-300">
+                {yesterdayHistory.workouts_total > 0
+                  ? `${yesterdayHistory.workouts_completed}/${yesterdayHistory.workouts_total}`
+                  : "Rest"}
+              </span>
+            </div>
+          </div>
+        </section>
       )}
 
       {/* Calorie Ring */}
