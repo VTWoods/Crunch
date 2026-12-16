@@ -12,9 +12,14 @@ interface HealthMetricsCardProps {
   onOpenSettings: () => void;
 }
 
+function parseUtcIso(iso: string): Date {
+  const normalized = /[zZ]|[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`;
+  return new Date(normalized);
+}
+
 function formatSyncTime(iso: string | null): string {
   if (!iso) return "Never synced";
-  const d = new Date(iso);
+  const d = parseUtcIso(iso);
   if (Number.isNaN(d.getTime())) return "Recently synced";
   return `Synced ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }

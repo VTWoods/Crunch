@@ -375,6 +375,14 @@ def _resolve_google_redirect_uri(request: Request) -> str:
     return f"{proto}://{host}/api/google-health/callback"
 
 
+def _utc_iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
 def _serialize_health_metric(
     row: DailyHealthMetric,
     profile: UserProfile | None = None,
@@ -403,7 +411,7 @@ def _serialize_health_metric(
         estimated_total_calories=est_total,
         burn_estimate_source=burn_source,
         source=row.source,
-        synced_at=row.synced_at.isoformat() if row.synced_at else None,
+        synced_at=_utc_iso(row.synced_at),
     )
 
 
@@ -417,7 +425,7 @@ def _build_google_health_status(
         connected=conn is not None,
         redirect_uri=_resolve_google_redirect_uri(request),
         scopes=scopes,
-        last_synced_at=conn.last_synced_at.isoformat() if conn and conn.last_synced_at else None,
+        last_synced_at=_utc_iso(conn.last_synced_at) if conn else None,
         last_sync_error=conn.last_sync_error if conn else None,
     )
 
@@ -1291,7 +1299,7 @@ def google_health_sync_endpoint(
     bmr = calculate_calorie_targets(profile).bmr
     return GoogleHealthSyncResponse(
         synced_days=len(rows),
-        last_synced_at=conn.last_synced_at.isoformat() if conn and conn.last_synced_at else None,
+        last_synced_at=_utc_iso(conn.last_synced_at) if conn else None,
         last_sync_error=conn.last_sync_error if conn else None,
         metrics=[_serialize_health_metric(r, profile=profile, bmr=bmr) for r in rows],
     )

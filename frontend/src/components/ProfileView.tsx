@@ -637,7 +637,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </button>
               {googleHealth.last_synced_at && (
                 <span className="text-xs text-slate-400">
-                  Last synced: {new Date(googleHealth.last_synced_at).toLocaleString()}
+                  Last synced:{" "}
+                  {new Date(
+                    /[zZ]|[+-]\d{2}:\d{2}$/.test(googleHealth.last_synced_at)
+                      ? googleHealth.last_synced_at
+                      : `${googleHealth.last_synced_at}Z`
+                  ).toLocaleString()}
                 </span>
               )}
             </>
