@@ -105,3 +105,10 @@ npm install
 npm run dev
 ```
 The Vite dev server runs on `http://localhost:5173` and proxies `/api` and `/uploads` to `http://127.0.0.1:8000`.
+
+## License
+
+Copyright (C) 2026 Mike Woods
+
+Crunch is licensed under the **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)**. See [LICENSE](LICENSE) for the full text.
+
