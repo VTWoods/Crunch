@@ -105,6 +105,25 @@ export default function App() {
     void loadAll();
   }, [loadAll]);
 
+  // Quietly refresh dashboard state when returning to the PWA after > 60s away
+  // so scheduled background watch syncs appear automatically without manual reload.
+  const hiddenAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAtRef.current = Date.now();
+      } else if (document.visibilityState === "visible" && hiddenAtRef.current !== null) {
+        const awayMs = Date.now() - hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (awayMs >= 60_000) {
+          void loadAll();
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [loadAll]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
@@ -156,6 +175,9 @@ export default function App() {
     await loadAll();
   };
 
+  const pendingMealCount =
+    dailyMeals?.pending_meals?.length ?? dashboard?.daily_meals.pending_meals?.length ?? 0;
+
   return (
     <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col md:flex-row">
       {/* Desktop Sidebar */}
@@ -185,7 +207,12 @@ export default function App() {
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                {label}
+                <span className="flex-1 text-left">{label}</span>
+                {id === "food" && pendingMealCount > 0 && (
+                  <span className="rounded-full bg-amber-500/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                    {pendingMealCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -197,8 +224,14 @@ export default function App() {
             <div className="text-lg font-bold text-white">
               {dashboard.profile.targets.daily_calorie_target.toLocaleString()} kcal
             </div>
-            <div className="text-[11px] text-emerald-400">
-              {dashboard.daily_meals.remaining_calories >= 0
+            <div
+              className={`text-[11px] ${
+                dashboard.daily_meals.is_cheat_day ? "text-violet-300" : "text-emerald-400"
+              }`}
+            >
+              {dashboard.daily_meals.is_cheat_day
+                ? "Cheat day • full budget counted"
+                : dashboard.daily_meals.remaining_calories >= 0
                 ? `${dashboard.daily_meals.remaining_calories.toLocaleString()} kcal remaining today`
                 : `${Math.abs(dashboard.daily_meals.remaining_calories).toLocaleString()} kcal over`}
             </div>
@@ -227,9 +260,16 @@ export default function App() {
 
             <div className="flex items-center gap-2.5">
               {dashboard && (
-                <span className="md:hidden rounded-full bg-slate-900 border border-slate-800 px-3 py-1 text-xs font-semibold text-emerald-300">
-                  {dashboard.daily_meals.total_calories} /{" "}
-                  {dashboard.profile.targets.daily_calorie_target} kcal
+                <span
+                  className={`md:hidden rounded-full bg-slate-900 border px-3 py-1 text-xs font-semibold ${
+                    dashboard.daily_meals.is_cheat_day
+                      ? "border-violet-500/40 text-violet-300"
+                      : "border-slate-800 text-emerald-300"
+                  }`}
+                >
+                  {dashboard.daily_meals.is_cheat_day
+                    ? `Cheat • ${dashboard.daily_meals.total_calories} kcal`
+                    : `${dashboard.daily_meals.total_calories} / ${dashboard.profile.targets.daily_calorie_target} kcal`}
                 </span>
               )}
 
@@ -410,7 +450,14 @@ export default function App() {
                   active ? "text-emerald-400" : "text-slate-400"
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <span className="relative">
+                  <Icon className="w-5 h-5" />
+                  {id === "food" && pendingMealCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold flex items-center justify-center">
+                      {pendingMealCount}
+                    </span>
+                  )}
+                </span>
                 <span className="text-[10px] font-medium">{label}</span>
               </button>
             );

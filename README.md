@@ -66,6 +66,17 @@ The app runs on port `8000` (health check at `GET /api/health`). Place behind a 
 | `GOOGLE_HEALTH_SYNC_INTERVAL_MINUTES` | `60` | Background watch sync interval in minutes (`0` disables auto-sync) |
 | `CRUNCH_AUTH_MODE` | `proxy_optional` | `proxy_optional` (uses Caddy OAuth headers when present) or `proxy_required` (strict 401 without `Remote-Email`/`Remote-User`) |
 | `CRUNCH_AUTH_LOGOUT_URL` | *(empty)* | Optional SSO sign-out URL shown in the top-right `⋮` menu |
+| `MCP_ALLOWED_HOSTS` | *(empty)* | Comma-separated external hostnames allowed on `/mcp` (DNS-rebinding protection; localhost is always allowed) |
+| `MCP_CF_ACCESS_TEAM_DOMAIN` | *(empty)* | Cloudflare Access team domain (e.g. `your-team.cloudflareaccess.com`) for `/mcp` JWT verification |
+| `MCP_CF_ACCESS_AUD` | *(empty)* | Cloudflare Access Application Audience (AUD) tag for `/mcp` JWT verification |
+| `MCP_DEFAULT_USER_EMAIL` | *(empty)* | Optional fallback user email for `/mcp` requests without an identity header or email claim |
+
+## Embedded MCP Server (`/mcp`)
+
+Crunch exposes a stateless **Model Context Protocol (MCP)** StreamableHTTP server at `/mcp` (and `/mcp/`) with 24 tools covering the daily dashboard, profile & calorie targets, weight check-ins, meal logging/editing/text estimation/cheat days, weekly workout schedules & preferences, exercise catalog, and Google Health watch metrics.
+
+- **Cloudflare Access Auth & Multi-User Mapping:** Set `MCP_ALLOWED_HOSTS`, `MCP_CF_ACCESS_TEAM_DOMAIN`, and `MCP_CF_ACCESS_AUD` to require a Cloudflare-signed `Cf-Access-Jwt-Assertion` RS256 JWT on `/mcp`. The verified `email` claim automatically maps each caller to their matching Crunch user account (the same account used via Caddy OAuth `Remote-Email`).
+- **Fail-Closed Verification:** Setting only one of `MCP_CF_ACCESS_TEAM_DOMAIN` or `MCP_CF_ACCESS_AUD` returns HTTP `503` on `/mcp` rather than bypassing auth.
 
 ## Multi-User Accounts with Caddy OAuth (`forward_auth`)
 

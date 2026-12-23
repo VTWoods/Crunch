@@ -8,6 +8,7 @@ import type {
   FitnessLevel,
   FoodItemEstimate,
   Meal,
+  MealStatus,
   MealType,
   PrescriptionType,
   Profile,
@@ -110,12 +111,18 @@ export const api = {
   getMeals: (date: string) =>
     request<DailyMealsResponse>(`/api/meals?date=${encodeURIComponent(date)}`),
 
-  analyzeFoodPhoto: (file: File, mealType: MealType, note?: string) => {
+  setCheatDay: (date: string, is_cheat_day: boolean) =>
+    request<DailyMealsResponse>("/api/meals/cheat-day", jsonInit("PUT", { date, is_cheat_day })),
+
+  analyzeFoodPhoto: (file: File, mealType: MealType, note?: string, mealDate?: string) => {
     const form = new FormData();
     form.append("photo", file);
     form.append("meal_type", mealType);
     if (note && note.trim()) {
       form.append("note", note.trim());
+    }
+    if (mealDate) {
+      form.append("meal_date", mealDate);
     }
     return request<AnalyzePhotoResponse>("/api/meals/analyze-photo", {
       method: "POST",
@@ -123,10 +130,14 @@ export const api = {
     });
   },
 
-  analyzeFoodText: (description: string, mealType: MealType) =>
+  analyzeFoodText: (description: string, mealType: MealType, mealDate?: string) =>
     request<AnalyzePhotoResponse>(
       "/api/meals/analyze-text",
-      jsonInit("POST", { description: description.trim(), meal_type: mealType })
+      jsonInit("POST", {
+        description: description.trim(),
+        meal_type: mealType,
+        ...(mealDate ? { meal_date: mealDate } : {}),
+      })
     ),
 
   createMeal: (payload: {
@@ -142,7 +153,24 @@ export const api = {
     items?: FoodItemEstimate[];
     photo_filename?: string | null;
     source: "photo" | "text" | "manual";
+    status?: MealStatus;
   }) => request<Meal>("/api/meals", jsonInit("POST", payload)),
+
+  updateMeal: (
+    id: number,
+    payload: {
+      meal_date?: string;
+      meal_type?: MealType;
+      name?: string;
+      calories?: number;
+      protein_g?: number;
+      carbs_g?: number;
+      fat_g?: number;
+      portion_notes?: string | null;
+      items?: FoodItemEstimate[];
+      status?: MealStatus;
+    }
+  ) => request<Meal>(`/api/meals/${id}`, jsonInit("PATCH", payload)),
 
   deleteMeal: (id: number) => request<{ deleted: number }>(`/api/meals/${id}`, { method: "DELETE" }),
 
@@ -198,6 +226,9 @@ export const api = {
     request<{
       synced_days: number;
       last_synced_at: string | null;
+      watch_device_name: string | null;
+      watch_last_synced_at: string | null;
+      watch_battery_level: number | null;
       last_sync_error: string | null;
     }>(`/api/google-health/sync?days=${days}`, { method: "POST" }),
   disconnectGoogleHealth: () =>

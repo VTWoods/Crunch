@@ -42,6 +42,23 @@ class Settings:
         self.auth_mode = os.getenv("CRUNCH_AUTH_MODE", "proxy_optional").strip().lower() or "proxy_optional"
         self.auth_logout_url = os.getenv("CRUNCH_AUTH_LOGOUT_URL", "").strip() or None
 
+        # MCP (Model Context Protocol) StreamableHTTP endpoint config (/mcp)
+        raw_mcp_hosts = os.getenv("MCP_ALLOWED_HOSTS", "")
+        self.mcp_allowed_hosts = [
+            host.strip() for host in raw_mcp_hosts.split(",") if host.strip()
+        ]
+        self.mcp_cf_access_team_domain = (
+            os.getenv("MCP_CF_ACCESS_TEAM_DOMAIN", "")
+            .strip()
+            .removeprefix("https://")
+            .removeprefix("http://")
+            .rstrip("/")
+        )
+        self.mcp_cf_access_aud = os.getenv("MCP_CF_ACCESS_AUD", "").strip()
+        self.mcp_default_user_email = (
+            os.getenv("MCP_DEFAULT_USER_EMAIL", "").strip().lower() or None
+        )
+
         default_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
         raw_dist = os.getenv("FRONTEND_DIST_DIR", "").strip()
         self.frontend_dist_dir = Path(raw_dist or str(default_dist)).resolve()

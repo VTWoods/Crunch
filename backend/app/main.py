@@ -6,6 +6,7 @@ import logging
 import re
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from urllib.parse import quote_plus
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session, joinedload
 from .config import settings
 from .database import Base, SessionLocal, engine, get_db
 from .models import (
+    CheatDay,
     DailyHealthMetric,
     DayPreference,
     Exercise,
@@ -32,6 +34,7 @@ from .models import (
 from .schemas import (
     AnalyzePhotoResponse,
     AnalyzeTextRequest,
+    CheatDayUpdate,
     CurrentUserResponse,
     DailyHealthMetricResponse,
     DailyHealthMetricUpsert,
@@ -75,10 +78,12 @@ from .services.google_health import (
     consume_oauth_state,
     estimate_daily_burn,
     exchange_code_for_tokens,
+    has_device_scope,
     is_google_health_configured,
     save_connection_tokens,
     sync_google_health,
 )
+from .services.mcp_server import build_mcp_http_app
 from .services.migrations import run_sqlite_migrations
 from .services.nutrition import calculate_calorie_targets
 from .services.scheduler import (
@@ -160,6 +165,7 @@ def _serialize_meal(meal: MealLog) -> MealResponse:
         items = [FoodItemEstimate.model_validate(item) for item in raw_items]
     except Exception:
         items = []
+    status = meal.status if meal.status in ("logged", "pending") else "logged"
     return MealResponse(
         id=meal.id,
         meal_date=meal.meal_date,
@@ -174,6 +180,7 @@ def _serialize_meal(meal: MealLog) -> MealResponse:
         items=items,
         photo_url=f"/uploads/{meal.photo_filename}" if meal.photo_filename else None,
         source=meal.source,
+        status=status,  # type: ignore[arg-type]
     )
 
 
@@ -262,11 +269,27 @@ def _build_daily_meals(
     meals = list(
         db.scalars(
             select(MealLog)
-            .where(MealLog.user_id == user_id, MealLog.meal_date == target_date)
+            .where(
+                MealLog.user_id == user_id,
+                MealLog.meal_date == target_date,
+                MealLog.status == "logged",
+            )
             .order_by(MealLog.created_at.asc(), MealLog.id.asc())
         ).all()
     )
-    total_cal = sum(m.calories for m in meals)
+    pending_meals = list(
+        db.scalars(
+            select(MealLog)
+            .where(
+                MealLog.user_id == user_id,
+                MealLog.status == "pending",
+            )
+            .order_by(MealLog.created_at.desc(), MealLog.id.desc())
+        ).all()
+    )
+    is_cheat_day = db.get(CheatDay, (user_id, target_date)) is not None
+    logged_cal = sum(m.calories for m in meals)
+    total_cal = targets.daily_calorie_target if is_cheat_day else logged_cal
     total_pro = round(sum(m.protein_g for m in meals), 1)
     total_carb = round(sum(m.carbs_g for m in meals), 1)
     total_fat = round(sum(m.fat_g for m in meals), 1)
@@ -274,11 +297,14 @@ def _build_daily_meals(
         date=target_date,
         calorie_target=targets.daily_calorie_target,
         total_calories=total_cal,
+        logged_calories=logged_cal,
         remaining_calories=targets.daily_calorie_target - total_cal,
+        is_cheat_day=is_cheat_day,
         total_protein_g=total_pro,
         total_carbs_g=total_carb,
         total_fat_g=total_fat,
         meals=[_serialize_meal(m) for m in meals],
+        pending_meals=[_serialize_meal(m) for m in pending_meals],
     )
 
 
@@ -430,6 +456,10 @@ def _build_google_health_status(
         connected=conn is not None,
         redirect_uri=_resolve_google_redirect_uri(request),
         scopes=scopes,
+        has_device_scope=has_device_scope(conn),
+        watch_device_name=conn.watch_device_name if conn else None,
+        watch_last_synced_at=_utc_iso(conn.watch_last_synced_at) if conn else None,
+        watch_battery_level=conn.watch_battery_level if conn else None,
         last_synced_at=_utc_iso(conn.last_synced_at) if conn else None,
         last_sync_error=conn.last_sync_error if conn else None,
     )
@@ -493,6 +523,31 @@ async def _google_health_sync_loop() -> None:
         await asyncio.sleep(interval_min * 60)
 
 
+_mcp_holder: dict[str, Any] = {"app": None}
+
+
+class MCPRouteMiddleware:
+    """Dispatch /mcp and /mcp/ directly to the embedded StreamableHTTP MCP server."""
+
+    def __init__(self, asgi_app: Any) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            if path in ("/mcp", "/mcp/"):
+                active_mcp = _mcp_holder.get("app")
+                if active_mcp is not None:
+                    if path == "/mcp/":
+                        scope = dict(scope)
+                        scope["path"] = "/mcp"
+                        if scope.get("raw_path") == b"/mcp/":
+                            scope["raw_path"] = b"/mcp"
+                    await active_mcp(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     run_sqlite_migrations(engine)
@@ -503,15 +558,19 @@ async def lifespan(_app: FastAPI):
         if removed:
             logger.info("Startup cleanup removed %d expired meal photo(s).", removed)
 
-    cleanup_task = asyncio.create_task(_photo_cleanup_loop())
-    health_sync_task = asyncio.create_task(_google_health_sync_loop())
-    try:
-        yield
-    finally:
-        for task in (cleanup_task, health_sync_task):
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+    mcp_asgi, mcp_raw = build_mcp_http_app()
+    _mcp_holder["app"] = mcp_asgi
+    async with mcp_raw.router.lifespan_context(mcp_raw):
+        cleanup_task = asyncio.create_task(_photo_cleanup_loop())
+        health_sync_task = asyncio.create_task(_google_health_sync_loop())
+        try:
+            yield
+        finally:
+            _mcp_holder["app"] = None
+            for task in (cleanup_task, health_sync_task):
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
 
 app = FastAPI(
@@ -527,6 +586,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(MCPRouteMiddleware)
 
 
 @app.get("/api/health")
@@ -537,6 +597,7 @@ def health() -> dict:
         "gemini_model": settings.gemini_model,
         "google_health_configured": is_google_health_configured(),
         "auth_mode": settings.auth_mode,
+        "mcp_enabled": True,
     }
 
 
@@ -576,12 +637,22 @@ def get_dashboard(
             select(MealLog).where(
                 MealLog.user_id == current_user.id,
                 MealLog.meal_date.in_(date_isos),
+                MealLog.status == "logged",
             )
         ).all()
     )
     meals_by_date: dict[str, int] = {}
     for m in meals_7d:
         meals_by_date[m.meal_date] = meals_by_date.get(m.meal_date, 0) + m.calories
+
+    cheat_dates_7d = set(
+        db.scalars(
+            select(CheatDay.cheat_date).where(
+                CheatDay.user_id == current_user.id,
+                CheatDay.cheat_date.in_(date_isos),
+            )
+        ).all()
+    )
 
     week_starts = list({monday_of_week(d).isoformat() for d in dates})
     workouts_7d = list(
@@ -604,14 +675,21 @@ def get_dashboard(
 
     for d_iso in date_isos:
         burned, comp, tot = workout_by_date.get(d_iso, (0, 0, 0))
+        is_cheat = d_iso in cheat_dates_7d
+        calories_in = (
+            profile_resp.targets.daily_calorie_target
+            if is_cheat
+            else meals_by_date.get(d_iso, 0)
+        )
         history.append(
             HistoryDay(
                 date=d_iso,
-                calories_in=meals_by_date.get(d_iso, 0),
+                calories_in=calories_in,
                 calories_burned=burned,
                 calorie_target=profile_resp.targets.daily_calorie_target,
                 workouts_completed=comp,
                 workouts_total=tot,
+                is_cheat_day=is_cheat,
             )
         )
 
@@ -791,23 +869,118 @@ def delete_weight_entry(
 
 
 # ---------------- Meals & Food Photo AI ----------------
+VALID_MEAL_TYPES = {"breakfast", "lunch", "dinner", "snack"}
+
+
+def _normalize_meal_type(raw: str) -> str:
+    return raw if raw in VALID_MEAL_TYPES else "lunch"
+
+
+def _save_pending_estimate(
+    user_id: int,
+    meal_date: str,
+    meal_type: str,
+    source: str,
+    estimate: AnalyzePhotoResponse,
+) -> AnalyzePhotoResponse:
+    with SessionLocal() as bg_db:
+        pending = MealLog(
+            user_id=user_id,
+            meal_date=meal_date,
+            meal_type=_normalize_meal_type(meal_type),
+            name=estimate.meal_name[:160] or "AI Estimated Meal",
+            calories=max(0, min(10000, estimate.estimated_calories)),
+            protein_g=max(0.0, estimate.protein_g),
+            carbs_g=max(0.0, estimate.carbs_g),
+            fat_g=max(0.0, estimate.fat_g),
+            confidence=estimate.confidence,
+            portion_notes=estimate.portion_notes,
+            items_json=json.dumps([item.model_dump() for item in estimate.items]),
+            photo_filename=estimate.photo_filename,
+            source=source,
+            status="pending",
+        )
+        bg_db.add(pending)
+        bg_db.commit()
+        bg_db.refresh(pending)
+        pending_id = pending.id
+    return estimate.model_copy(update={"pending_meal_id": pending_id})
+
+
+def _analyze_and_store_pending_photo(
+    raw: bytes,
+    user_id: int,
+    meal_date: str,
+    meal_type: str,
+    note: str | None,
+) -> AnalyzePhotoResponse:
+    normalized_type = _normalize_meal_type(meal_type)
+    estimate = analyze_food_photo(raw, meal_type=normalized_type, user_note=note)
+    return _save_pending_estimate(
+        user_id=user_id,
+        meal_date=meal_date,
+        meal_type=normalized_type,
+        source="photo",
+        estimate=estimate,
+    )
+
+
+def _analyze_and_store_pending_text(
+    description: str,
+    user_id: int,
+    meal_date: str,
+    meal_type: str,
+) -> AnalyzePhotoResponse:
+    normalized_type = _normalize_meal_type(meal_type)
+    estimate = analyze_food_text(description, meal_type=normalized_type)
+    return _save_pending_estimate(
+        user_id=user_id,
+        meal_date=meal_date,
+        meal_type=normalized_type,
+        source="text",
+        estimate=estimate,
+    )
+
+
 @app.post("/api/meals/analyze-photo", response_model=AnalyzePhotoResponse)
 async def analyze_meal_photo_endpoint(
     photo: UploadFile = File(...),
     meal_type: str = Form(default="lunch"),
     note: str | None = Form(default=None),
-    _current_user: User = Depends(get_current_user),
+    meal_date: str | None = Form(default=None),
+    current_user: User = Depends(get_current_user),
 ) -> AnalyzePhotoResponse:
+    target_date = _parse_iso_date(meal_date).isoformat()
     raw = await photo.read()
-    return analyze_food_photo(raw, meal_type=meal_type, user_note=note)
+    # Shield the worker so closing the browser tab mid-analysis still saves the pending result
+    return await asyncio.shield(
+        asyncio.to_thread(
+            _analyze_and_store_pending_photo,
+            raw,
+            current_user.id,
+            target_date,
+            meal_type,
+            note,
+        )
+    )
 
 
 @app.post("/api/meals/analyze-text", response_model=AnalyzePhotoResponse)
-def analyze_meal_text_endpoint(
+async def analyze_meal_text_endpoint(
     payload: AnalyzeTextRequest,
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> AnalyzePhotoResponse:
-    return analyze_food_text(payload.description, meal_type=payload.meal_type)
+    target_date = _parse_iso_date(payload.meal_date).isoformat()
+    # Shield the worker so closing the browser tab mid-analysis still saves the pending result
+    return await asyncio.shield(
+        asyncio.to_thread(
+            _analyze_and_store_pending_text,
+            payload.description,
+            current_user.id,
+            target_date,
+            payload.meal_type,
+        )
+    )
 
 
 @app.get("/api/meals", response_model=DailyMealsResponse)
@@ -817,6 +990,26 @@ def get_daily_meals(
     db: Session = Depends(get_db),
 ) -> DailyMealsResponse:
     target = _parse_iso_date(date_str).isoformat()
+    profile = _get_or_init_profile(db, current_user)
+    return _build_daily_meals(db, current_user.id, target, profile)
+
+
+@app.put("/api/meals/cheat-day", response_model=DailyMealsResponse)
+def set_cheat_day(
+    payload: CheatDayUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DailyMealsResponse:
+    target = _parse_iso_date(payload.date).isoformat()
+    existing = db.get(CheatDay, (current_user.id, target))
+    if payload.is_cheat_day:
+        if existing is None:
+            db.add(CheatDay(user_id=current_user.id, cheat_date=target))
+            db.commit()
+    else:
+        if existing is not None:
+            db.delete(existing)
+            db.commit()
     profile = _get_or_init_profile(db, current_user)
     return _build_daily_meals(db, current_user.id, target, profile)
 
@@ -841,6 +1034,7 @@ def create_meal(
         items_json=json.dumps([item.model_dump() for item in payload.items]),
         photo_filename=payload.photo_filename,
         source=payload.source,
+        status=payload.status,
     )
     db.add(meal)
     db.commit()
@@ -860,7 +1054,14 @@ def update_meal(
     ).first()
     if meal is None:
         raise HTTPException(status_code=404, detail="Meal not found.")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "meal_date" in updates and updates["meal_date"] is not None:
+        updates["meal_date"] = _parse_iso_date(updates["meal_date"]).isoformat()
+    if "items" in updates:
+        items_val = updates.pop("items")
+        if items_val is not None:
+            meal.items_json = json.dumps(items_val)
+    for field, value in updates.items():
         setattr(meal, field, value)
     db.commit()
     db.refresh(meal)
@@ -879,9 +1080,15 @@ def delete_meal(
     if meal is None:
         raise HTTPException(status_code=404, detail="Meal not found.")
     if meal.photo_filename:
-        photo_path = settings.uploads_dir / meal.photo_filename
-        if photo_path.is_file():
-            photo_path.unlink(missing_ok=True)
+        other_ref = db.scalars(
+            select(MealLog.id).where(
+                MealLog.id != meal.id, MealLog.photo_filename == meal.photo_filename
+            )
+        ).first()
+        if other_ref is None:
+            photo_path = settings.uploads_dir / meal.photo_filename
+            if photo_path.is_file():
+                photo_path.unlink(missing_ok=True)
     db.delete(meal)
     db.commit()
     return {"deleted": meal_id}
@@ -1313,6 +1520,9 @@ def google_health_sync_endpoint(
     return GoogleHealthSyncResponse(
         synced_days=len(rows),
         last_synced_at=_utc_iso(conn.last_synced_at) if conn else None,
+        watch_device_name=conn.watch_device_name if conn else None,
+        watch_last_synced_at=_utc_iso(conn.watch_last_synced_at) if conn else None,
+        watch_battery_level=conn.watch_battery_level if conn else None,
         last_sync_error=conn.last_sync_error if conn else None,
         metrics=[_serialize_health_metric(r, profile=profile, bmr=bmr) for r in rows],
     )

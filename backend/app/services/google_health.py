@@ -16,9 +16,20 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 HEALTH_API_BASE = "https://health.googleapis.com/v4"
 
+GOOGLE_HEALTH_ACTIVITY_SCOPE = (
+    "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly"
+)
+GOOGLE_HEALTH_METRICS_SCOPE = (
+    "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly"
+)
+GOOGLE_HEALTH_SETTINGS_SCOPE = (
+    "https://www.googleapis.com/auth/googlehealth.settings.readonly"
+)
+
 GOOGLE_HEALTH_SCOPES = [
-    "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
-    "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
+    GOOGLE_HEALTH_ACTIVITY_SCOPE,
+    GOOGLE_HEALTH_METRICS_SCOPE,
+    GOOGLE_HEALTH_SETTINGS_SCOPE,
 ]
 
 # Short-lived in-memory CSRF state store (state -> (expires_at, redirect_uri, user_id))
@@ -27,6 +38,12 @@ _PENDING_STATES: dict[str, tuple[datetime, str, int]] = {}
 
 def is_google_health_configured() -> bool:
     return bool(settings.google_health_client_id and settings.google_health_client_secret)
+
+
+def has_device_scope(conn: GoogleHealthConnection | None) -> bool:
+    if conn is None or not conn.scopes:
+        return False
+    return GOOGLE_HEALTH_SETTINGS_SCOPE in conn.scopes.split()
 
 
 def create_oauth_state(redirect_uri: str, user_id: int) -> str:
@@ -365,10 +382,63 @@ def estimate_daily_burn(
     return None, None, "none"
 
 
+def _parse_rfc3339_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = f"{raw[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _parse_paired_devices(
+    payload: dict[str, Any],
+) -> tuple[str | None, datetime | None, int | None]:
+    """Return (device_name, latest_watch_sync_utc, battery_level) from pairedDevices response."""
+    devices = payload.get("pairedDevices")
+    if not isinstance(devices, list):
+        return None, None, None
+
+    best_name: str | None = None
+    best_sync: datetime | None = None
+    best_battery: int | None = None
+
+    for dev in devices:
+        if not isinstance(dev, dict):
+            continue
+        sync_dt = _parse_rfc3339_utc(dev.get("lastSyncTime"))
+        name_raw = (
+            dev.get("deviceVersion")
+            or dev.get("displayName")
+            or dev.get("model")
+            or dev.get("deviceType")
+        )
+        name = str(name_raw).strip() if name_raw else None
+        battery = _to_int(dev.get("batteryLevel"))
+        if battery is not None and not (0 <= battery <= 100):
+            battery = None
+
+        if sync_dt is not None and (best_sync is None or sync_dt > best_sync):
+            best_sync = sync_dt
+            best_name = name
+            best_battery = battery
+        elif best_sync is None and best_name is None and name is not None:
+            best_name = name
+            best_battery = battery
+
+    return best_name, best_sync, best_battery
+
+
 def sync_google_health(
     db: Session, user_id: int, days: int = 7
 ) -> list[DailyHealthMetric]:
-    """Fetch recent daily steps and heart rate from Google Health API v4 and upsert for user_id."""
+    """Fetch recent daily steps, heart rate, and paired device sync time from Google Health API v4."""
     conn = db.get(GoogleHealthConnection, user_id)
     if conn is None:
         raise HTTPException(status_code=400, detail="Google Health is not connected.")
@@ -397,6 +467,9 @@ def sync_google_health(
     rhr_by_date: dict[str, int] = {}
     calories_by_date: dict[str, int] = {}
     warnings: list[str] = []
+    watch_device_name: str | None = None
+    watch_last_synced_at: datetime | None = None
+    watch_battery_level: int | None = None
 
     try:
         with httpx.Client(timeout=20.0) as client:
@@ -443,6 +516,18 @@ def sync_google_health(
             )
             if rhr_res.status_code == 200:
                 rhr_by_date = _parse_resting_heart_rate(rhr_res.json())
+
+            # 5. Paired watch / tracker metadata (best-effort; requires settings.readonly scope)
+            dev_res = client.get(
+                f"{HEALTH_API_BASE}/users/me/pairedDevices",
+                headers=headers,
+            )
+            if dev_res.status_code == 200:
+                (
+                    watch_device_name,
+                    watch_last_synced_at,
+                    watch_battery_level,
+                ) = _parse_paired_devices(dev_res.json())
     except httpx.HTTPError as exc:
         conn.last_sync_error = f"Network error syncing Google Health: {exc}"
         db.commit()
@@ -474,6 +559,13 @@ def sync_google_health(
         row.source = "google_health"
         row.synced_at = now
         upserted.append(row)
+
+    if watch_device_name is not None:
+        conn.watch_device_name = watch_device_name
+    if watch_last_synced_at is not None:
+        conn.watch_last_synced_at = watch_last_synced_at
+    if watch_battery_level is not None:
+        conn.watch_battery_level = watch_battery_level
 
     conn.last_synced_at = now
     conn.last_sync_error = "; ".join(warnings) if warnings else None

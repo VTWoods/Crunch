@@ -399,6 +399,21 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
                             ]
                         },
                     )
+                if "/users/me/pairedDevices" in url:
+                    return _FakeResponse(
+                        200,
+                        {
+                            "pairedDevices": [
+                                {
+                                    "name": "users/me/pairedDevices/1",
+                                    "deviceType": "TRACKER",
+                                    "deviceVersion": "Pixel Watch 3",
+                                    "batteryLevel": 84,
+                                    "lastSyncTime": "2026-12-15T16:45:00Z",
+                                }
+                            ]
+                        },
+                    )
                 return _FakeResponse(404, {})
 
         with patch("app.services.google_health.httpx.Client", _FakeHttpxClient):
@@ -412,6 +427,10 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
 
         dash = client.get("/api/dashboard", params={"date": "2026-12-15"}).json()
         assert dash["google_health"]["connected"] is True
+        assert dash["google_health"]["has_device_scope"] is True
+        assert dash["google_health"]["watch_device_name"] == "Pixel Watch 3"
+        assert dash["google_health"]["watch_last_synced_at"] == "2026-12-15T16:45:00Z"
+        assert dash["google_health"]["watch_battery_level"] == 84
         assert dash["today_health"]["steps"] == 9432
         assert dash["today_health"]["avg_heart_rate"] == 72
         assert dash["today_health"]["min_heart_rate"] == 54
@@ -631,6 +650,19 @@ def test_legacy_single_user_sqlite_migration() -> None:
             INSERT INTO daily_health_metrics VALUES (
                 '2026-12-15', 5176, 90, 66, 132, 76, 2150, 'google_health', '2026-12-15T12:00:00'
             );
+            CREATE TABLE google_health_connection (
+                user_id INTEGER PRIMARY KEY,
+                access_token TEXT NOT NULL,
+                refresh_token TEXT,
+                token_expires_at DATETIME,
+                scopes TEXT NOT NULL DEFAULT '',
+                connected_at DATETIME NOT NULL,
+                last_synced_at DATETIME,
+                last_sync_error TEXT
+            );
+            INSERT INTO google_health_connection VALUES (
+                1, 'tok', 'ref', '2026-12-16T00:00:00', 'scope1', '2026-12-15T12:00:00', NULL, NULL
+            );
             """
         )
         raw.commit()
@@ -656,7 +688,328 @@ def test_legacy_single_user_sqlite_migration() -> None:
                 text("SELECT user_id, metric_date, steps, calories_burned FROM daily_health_metrics")
             ).fetchone()
             assert hm == (1, "2026-12-15", 5176, 2150)
+            ghc_cols = {
+                r[1]
+                for r in conn.execute(text("PRAGMA table_info(google_health_connection)")).fetchall()
+            }
+            assert {
+                "watch_device_name",
+                "watch_last_synced_at",
+                "watch_battery_level",
+            }.issubset(ghc_cols)
         eng.dispose()
+
+
+def test_cheat_day_toggle_and_dashboard_history(client: TestClient) -> None:
+    alice_headers = {
+        "Remote-Email": "alice@example.com",
+        "Remote-User": "alice",
+        "Remote-Name": "Alice",
+    }
+    bob_headers = {
+        "Remote-Email": "bob@example.com",
+        "Remote-User": "bob",
+        "Remote-Name": "Bob",
+    }
+
+    cheat_date = "2026-11-18"
+    today_date = "2026-11-19"
+
+    # Log a partial meal on 2026-12-18 for Alice
+    meal = client.post(
+        "/api/meals",
+        headers=alice_headers,
+        json={
+            "meal_date": cheat_date,
+            "meal_type": "breakfast",
+            "name": "Morning Coffee & Bagel",
+            "calories": 420,
+            "protein_g": 12.0,
+            "carbs_g": 65.0,
+            "fat_g": 10.0,
+            "source": "manual",
+        },
+    )
+    assert meal.status_code == 200
+
+    # Mark 2026-12-18 as a cheat day -> total_calories equals full daily allocation
+    marked = client.put(
+        "/api/meals/cheat-day",
+        headers=alice_headers,
+        json={"date": cheat_date, "is_cheat_day": True},
+    )
+    assert marked.status_code == 200
+    body = marked.json()
+    target = body["calorie_target"]
+    assert target > 0
+    assert body["is_cheat_day"] is True
+    assert body["total_calories"] == target
+    assert body["logged_calories"] == 420
+    assert body["remaining_calories"] == 0
+    assert len(body["meals"]) == 1
+
+    # Idempotent re-mark
+    re_marked = client.put(
+        "/api/meals/cheat-day",
+        headers=alice_headers,
+        json={"date": cheat_date, "is_cheat_day": True},
+    )
+    assert re_marked.status_code == 200
+    assert re_marked.json()["is_cheat_day"] is True
+
+    # Also mark today (with 0 meals logged) as a cheat day
+    marked_today = client.put(
+        "/api/meals/cheat-day",
+        headers=alice_headers,
+        json={"date": today_date, "is_cheat_day": True},
+    )
+    assert marked_today.status_code == 200
+    assert marked_today.json()["is_cheat_day"] is True
+    assert marked_today.json()["total_calories"] == target
+    assert marked_today.json()["logged_calories"] == 0
+    assert marked_today.json()["remaining_calories"] == 0
+
+    # Dashboard reflects cheat day both in daily_meals and in history_7d (including yesterday)
+    dash = client.get("/api/dashboard", params={"date": today_date}, headers=alice_headers)
+    assert dash.status_code == 200
+    dash_body = dash.json()
+    assert dash_body["daily_meals"]["is_cheat_day"] is True
+    assert dash_body["daily_meals"]["total_calories"] == target
+    assert dash_body["daily_meals"]["remaining_calories"] == 0
+
+    hist_by_date = {d["date"]: d for d in dash_body["history_7d"]}
+    assert hist_by_date[cheat_date]["is_cheat_day"] is True
+    assert hist_by_date[cheat_date]["calories_in"] == target
+    assert hist_by_date[today_date]["is_cheat_day"] is True
+    assert hist_by_date[today_date]["calories_in"] == target
+
+    # Multi-user isolation: Bob's day is unaffected
+    bob_day = client.get("/api/meals", params={"date": cheat_date}, headers=bob_headers).json()
+    assert bob_day["is_cheat_day"] is False
+    assert bob_day["total_calories"] == 0
+
+    # Unmarking cheat day restores actual logged meal calories (420 kcal)
+    unmarked = client.put(
+        "/api/meals/cheat-day",
+        headers=alice_headers,
+        json={"date": cheat_date, "is_cheat_day": False},
+    )
+    assert unmarked.status_code == 200
+    unmarked_body = unmarked.json()
+    assert unmarked_body["is_cheat_day"] is False
+    assert unmarked_body["total_calories"] == 420
+    assert unmarked_body["logged_calories"] == 420
+    assert unmarked_body["remaining_calories"] == target - 420
+
+    # Idempotent unmark
+    unmarked_again = client.put(
+        "/api/meals/cheat-day",
+        headers=alice_headers,
+        json={"date": cheat_date, "is_cheat_day": False},
+    )
+    assert unmarked_again.status_code == 200
+    assert unmarked_again.json()["is_cheat_day"] is False
+
+
+def test_gemini_pending_meal_lifecycle_and_isolation(client: TestClient) -> None:
+    alice_headers = {
+        "Remote-Email": "alice@example.com",
+        "Remote-User": "alice",
+        "Remote-Name": "Alice",
+    }
+    bob_headers = {
+        "Remote-Email": "bob@example.com",
+        "Remote-User": "bob",
+        "Remote-Name": "Bob",
+    }
+
+    mock_estimate = FoodPhotoEstimate(
+        meal_name="Turkey Avocado Wrap & Apple",
+        estimated_calories=580,
+        protein_g=32.0,
+        carbs_g=54.0,
+        fat_g=24.0,
+        confidence="high",
+        portion_notes="1 whole wheat tortilla wrap with 4 oz turkey, 1/2 avocado, and 1 medium apple.",
+        items=[
+            FoodItemEstimate(
+                name="Turkey avocado wrap",
+                portion="1 wrap",
+                calories=485,
+                protein_g=31.5,
+                carbs_g=29.0,
+                fat_g=23.7,
+            ),
+            FoodItemEstimate(
+                name="Medium apple",
+                portion="1 medium",
+                calories=95,
+                protein_g=0.5,
+                carbs_g=25.0,
+                fat_g=0.3,
+            ),
+        ],
+    )
+    mock_interaction = MagicMock()
+    mock_interaction.output_text = mock_estimate.model_dump_json()
+
+    target_date = "2026-10-12"
+    with patch("app.services.food_vision.genai.Client") as mock_client_cls:
+        mock_client_cls.return_value.interactions.create.return_value = mock_interaction
+        res = client.post(
+            "/api/meals/analyze-text",
+            headers=alice_headers,
+            json={
+                "description": "turkey avocado wrap and a medium apple",
+                "meal_type": "lunch",
+                "meal_date": target_date,
+            },
+        )
+
+    assert res.status_code == 200
+    est = res.json()
+    pending_id = est["pending_meal_id"]
+    assert isinstance(pending_id, int)
+
+    # Pending meal is persisted in pending_meals (even on another selected date)
+    # and does NOT count toward logged calories or 7-day history
+    day_view = client.get("/api/meals", params={"date": target_date}, headers=alice_headers).json()
+    assert day_view["total_calories"] == 0
+    assert len(day_view["meals"]) == 0
+    pending_match = next(m for m in day_view["pending_meals"] if m["id"] == pending_id)
+    assert pending_match["status"] == "pending"
+    assert pending_match["meal_date"] == target_date
+    assert len(pending_match["items"]) == 2
+
+    other_day = client.get("/api/meals", params={"date": "2026-10-13"}, headers=alice_headers).json()
+    assert any(m["id"] == pending_id for m in other_day["pending_meals"])
+
+    dash = client.get("/api/dashboard", params={"date": target_date}, headers=alice_headers).json()
+    hist_day = next(d for d in dash["history_7d"] if d["date"] == target_date)
+    assert hist_day["calories_in"] == 0
+
+    # Bob cannot see Alice's pending meal
+    bob_view = client.get("/api/meals", params={"date": target_date}, headers=bob_headers).json()
+    assert all(m["id"] != pending_id for m in bob_view["pending_meals"])
+
+    # Confirming/logging the pending meal promotes it in-place and supports scaled itemized breakdown
+    promoted = client.patch(
+        f"/api/meals/{pending_id}",
+        headers=alice_headers,
+        json={
+            "status": "logged",
+            "name": "Turkey Avocado Wrap + Apple",
+            "calories": 435,
+            "protein_g": 24.0,
+            "carbs_g": 41.0,
+            "fat_g": 18.0,
+            "portion_notes": (
+                "1 whole wheat tortilla wrap with 4 oz turkey, 1/2 avocado, and 1 medium apple. "
+                "(Adjusted to 75% portion)"
+            ),
+            "items": [
+                {
+                    "name": "Turkey avocado wrap",
+                    "portion": "1 wrap (75%)",
+                    "calories": 364,
+                    "protein_g": 23.6,
+                    "carbs_g": 21.8,
+                    "fat_g": 17.8,
+                },
+                {
+                    "name": "Medium apple",
+                    "portion": "1 medium (75%)",
+                    "calories": 71,
+                    "protein_g": 0.4,
+                    "carbs_g": 18.8,
+                    "fat_g": 0.2,
+                },
+            ],
+            "meal_date": target_date,
+            "meal_type": "dinner",
+        },
+    )
+    assert promoted.status_code == 200
+    logged_meal = promoted.json()
+    assert logged_meal["status"] == "logged"
+    assert logged_meal["calories"] == 435
+    assert logged_meal["meal_type"] == "dinner"
+    assert len(logged_meal["items"]) == 2
+    assert logged_meal["items"][0]["calories"] == 364
+    assert logged_meal["items"][0]["portion"] == "1 wrap (75%)"
+    assert "(Adjusted to 75% portion)" in (logged_meal["portion_notes"] or "")
+
+    day_after = client.get("/api/meals", params={"date": target_date}, headers=alice_headers).json()
+    assert day_after["total_calories"] == 435
+    assert len(day_after["meals"]) == 1
+    assert len(day_after["meals"][0]["items"]) == 2
+    assert day_after["meals"][0]["items"][0]["calories"] == 364
+    assert all(m["id"] != pending_id for m in day_after["pending_meals"])
+
+    # Create another pending estimate and discard it
+    with patch("app.services.food_vision.genai.Client") as mock_client_cls:
+        mock_client_cls.return_value.interactions.create.return_value = mock_interaction
+        res2 = client.post(
+            "/api/meals/analyze-text",
+            headers=alice_headers,
+            json={
+                "description": "turkey wrap discard test",
+                "meal_type": "snack",
+                "meal_date": target_date,
+            },
+        )
+    assert res2.status_code == 200
+    discard_id = res2.json()["pending_meal_id"]
+    del_res = client.delete(f"/api/meals/{discard_id}", headers=alice_headers)
+    assert del_res.status_code == 200
+    day_final = client.get("/api/meals", params={"date": target_date}, headers=alice_headers).json()
+    assert all(m["id"] != discard_id for m in day_final["pending_meals"])
+    assert day_final["total_calories"] == 435
+
+
+def test_meal_logs_status_column_migration() -> None:
+    import sqlite3
+    from sqlalchemy import create_engine, text
+    from app.services.migrations import run_sqlite_migrations
+
+    with tempfile.TemporaryDirectory() as td:
+        db_path = Path(td) / "legacy_meals.db"
+        raw = sqlite3.connect(db_path)
+        raw.executescript(
+            """
+            CREATE TABLE meal_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL DEFAULT 1,
+                meal_date VARCHAR(10) NOT NULL,
+                meal_type VARCHAR(24) NOT NULL DEFAULT 'lunch',
+                name VARCHAR(160) NOT NULL,
+                calories INTEGER NOT NULL,
+                protein_g FLOAT NOT NULL DEFAULT 0.0,
+                carbs_g FLOAT NOT NULL DEFAULT 0.0,
+                fat_g FLOAT NOT NULL DEFAULT 0.0,
+                confidence VARCHAR(16),
+                portion_notes TEXT,
+                items_json TEXT NOT NULL DEFAULT '[]',
+                photo_filename VARCHAR(255),
+                source VARCHAR(24) NOT NULL DEFAULT 'manual',
+                created_at DATETIME NOT NULL
+            );
+            INSERT INTO meal_logs (meal_date, meal_type, name, calories, source, created_at)
+            VALUES ('2026-12-10', 'lunch', 'Legacy Salad', 400, 'manual', '2026-12-10T12:00:00');
+            """
+        )
+        raw.commit()
+        raw.close()
+
+        eng = create_engine(f"sqlite:///{db_path}")
+        run_sqlite_migrations(eng)
+        run_sqlite_migrations(eng)
+
+        with eng.connect() as conn:
+            row = conn.execute(text("SELECT name, status FROM meal_logs")).fetchone()
+            assert row == ("Legacy Salad", "logged")
+        eng.dispose()
+
 
 
 

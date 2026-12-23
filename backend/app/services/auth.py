@@ -61,9 +61,14 @@ def _initialize_new_user_state(db: Session, user: User) -> None:
         generate_weekly_schedule(db, user.id, current_week)
 
 
-def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
-    """Return (User, auth_source) where auth_source is 'caddy_oauth' or 'local'."""
-    identity = extract_proxy_identity(request)
+def resolve_or_create_user_by_identity(
+    db: Session,
+    identity: tuple[str, str, str | None, str] | None,
+    *,
+    auth_source: str = "caddy_oauth",
+    require_identity: bool | None = None,
+) -> tuple[User, str]:
+    """Return (User, auth_source) from an extracted identity tuple or local fallback."""
     now = datetime.now(UTC)
 
     if identity is not None:
@@ -85,7 +90,7 @@ def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
                 user.last_seen_at = now
                 db.commit()
                 db.refresh(user)
-            return user, "caddy_oauth"
+            return user, auth_source
 
         # Serialized provisioning path so concurrent initial page requests never race
         with _USER_PROVISION_LOCK:
@@ -120,9 +125,10 @@ def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
                     db.commit()
                     db.refresh(user)
             _initialize_new_user_state(db, user)
-            return user, "caddy_oauth"
+            return user, auth_source
 
-    if settings.auth_mode == "proxy_required":
+    strict = (settings.auth_mode == "proxy_required") if require_identity is None else require_identity
+    if strict:
         raise HTTPException(
             status_code=401,
             detail="Authentication required. Sign in through Caddy OAuth (Tinyauth).",
@@ -145,6 +151,12 @@ def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
             db.refresh(user)
         _initialize_new_user_state(db, user)
         return user, "local"
+
+
+def resolve_or_create_user(request: Request, db: Session) -> tuple[User, str]:
+    """Return (User, auth_source) where auth_source is 'caddy_oauth' or 'local'."""
+    identity = extract_proxy_identity(request)
+    return resolve_or_create_user_by_identity(db, identity, auth_source="caddy_oauth")
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:

@@ -132,7 +132,7 @@ def run_sqlite_migrations(engine: Engine) -> None:
                     )
                 )
 
-        # 3. meal_logs: add user_id
+        # 3. meal_logs: add user_id & status
         if _table_exists(conn, "meal_logs"):
             cols = _table_cols(conn, "meal_logs")
             if "user_id" not in cols:
@@ -141,6 +141,13 @@ def run_sqlite_migrations(engine: Engine) -> None:
                 )
                 conn.execute(
                     text("CREATE INDEX IF NOT EXISTS ix_meal_logs_user_id ON meal_logs (user_id)")
+                )
+            if "status" not in cols:
+                conn.execute(
+                    text("ALTER TABLE meal_logs ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'logged'")
+                )
+                conn.execute(
+                    text("CREATE INDEX IF NOT EXISTS ix_meal_logs_status ON meal_logs (status)")
                 )
 
         # 4. exercises: add video_url & user_id, copy existing selections into user_exercise_preferences
@@ -220,7 +227,7 @@ def run_sqlite_migrations(engine: Engine) -> None:
                     )
                 )
 
-        # 7. google_health_connection: id -> user_id
+        # 7. google_health_connection: id -> user_id + paired device metadata columns
         if _table_exists(conn, "google_health_connection"):
             cols = _table_cols(conn, "google_health_connection")
             if "user_id" not in cols:
@@ -233,6 +240,9 @@ def run_sqlite_migrations(engine: Engine) -> None:
                             refresh_token TEXT,
                             token_expires_at DATETIME,
                             scopes TEXT NOT NULL DEFAULT '',
+                            watch_device_name VARCHAR(120),
+                            watch_last_synced_at DATETIME,
+                            watch_battery_level INTEGER,
                             connected_at DATETIME NOT NULL,
                             last_synced_at DATETIME,
                             last_sync_error TEXT
@@ -258,6 +268,26 @@ def run_sqlite_migrations(engine: Engine) -> None:
                 conn.execute(
                     text(
                         "ALTER TABLE google_health_connection_new RENAME TO google_health_connection"
+                    )
+                )
+                cols = _table_cols(conn, "google_health_connection")
+
+            if "watch_device_name" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE google_health_connection ADD COLUMN watch_device_name VARCHAR(120)"
+                    )
+                )
+            if "watch_last_synced_at" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE google_health_connection ADD COLUMN watch_last_synced_at DATETIME"
+                    )
+                )
+            if "watch_battery_level" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE google_health_connection ADD COLUMN watch_battery_level INTEGER"
                     )
                 )
 

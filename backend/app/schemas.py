@@ -10,6 +10,7 @@ ActivityLevel = Literal["sedentary", "light", "moderate", "active", "very_active
 FitnessLevel = Literal["beginner", "intermediate", "advanced"]
 UnitSystem = Literal["imperial", "metric"]
 MealType = Literal["breakfast", "lunch", "dinner", "snack"]
+MealStatus = Literal["logged", "pending"]
 DayIntensity = Literal["rest", "light", "moderate", "heavy"]
 DayFocus = Literal["balanced", "cardio", "strength", "hiit", "core", "mobility"]
 ExerciseCategory = Literal["cardio", "strength", "core", "hiit", "mobility"]
@@ -104,11 +105,13 @@ class FoodPhotoEstimate(BaseModel):
 class AnalyzePhotoResponse(FoodPhotoEstimate):
     photo_filename: str | None = None
     photo_url: str | None = None
+    pending_meal_id: int | None = None
 
 
 class AnalyzeTextRequest(BaseModel):
     description: str = Field(min_length=2, max_length=600)
     meal_type: MealType = "lunch"
+    meal_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class MealCreate(BaseModel):
@@ -124,9 +127,11 @@ class MealCreate(BaseModel):
     items: list[FoodItemEstimate] = Field(default_factory=list)
     photo_filename: str | None = None
     source: Literal["photo", "text", "manual"] = "manual"
+    status: MealStatus = "logged"
 
 
 class MealUpdate(BaseModel):
+    meal_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     meal_type: MealType | None = None
     name: str | None = Field(default=None, min_length=1, max_length=160)
     calories: int | None = Field(default=None, ge=0, le=10000)
@@ -134,6 +139,8 @@ class MealUpdate(BaseModel):
     carbs_g: float | None = Field(default=None, ge=0.0, le=1500.0)
     fat_g: float | None = Field(default=None, ge=0.0, le=1000.0)
     portion_notes: str | None = None
+    items: list[FoodItemEstimate] | None = None
+    status: MealStatus | None = None
 
 
 class MealResponse(BaseModel):
@@ -150,17 +157,26 @@ class MealResponse(BaseModel):
     items: list[FoodItemEstimate]
     photo_url: str | None
     source: str
+    status: MealStatus = "logged"
+
+
+class CheatDayUpdate(BaseModel):
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    is_cheat_day: bool
 
 
 class DailyMealsResponse(BaseModel):
     date: str
     calorie_target: int
     total_calories: int
+    logged_calories: int = 0
     remaining_calories: int
+    is_cheat_day: bool = False
     total_protein_g: float
     total_carbs_g: float
     total_fat_g: float
     meals: list[MealResponse]
+    pending_meals: list[MealResponse] = Field(default_factory=list)
 
 
 class ExerciseCreate(BaseModel):
@@ -290,6 +306,7 @@ class HistoryDay(BaseModel):
     calorie_target: int
     workouts_completed: int
     workouts_total: int
+    is_cheat_day: bool = False
 
 
 class DailyHealthMetricResponse(BaseModel):
@@ -322,6 +339,10 @@ class GoogleHealthStatusResponse(BaseModel):
     connected: bool
     redirect_uri: str
     scopes: list[str]
+    has_device_scope: bool = False
+    watch_device_name: str | None = None
+    watch_last_synced_at: str | None = None
+    watch_battery_level: int | None = None
     last_synced_at: str | None = None
     last_sync_error: str | None = None
 
@@ -334,6 +355,9 @@ class GoogleHealthAuthUrlResponse(BaseModel):
 class GoogleHealthSyncResponse(BaseModel):
     synced_days: int
     last_synced_at: str | None = None
+    watch_device_name: str | None = None
+    watch_last_synced_at: str | None = None
+    watch_battery_level: int | None = None
     last_sync_error: str | None = None
     metrics: list[DailyHealthMetricResponse]
 

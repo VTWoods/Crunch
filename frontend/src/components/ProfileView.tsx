@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Check, Copy, RefreshCw, Scale, Sparkles, Trash2, Unplug, Watch } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  RefreshCw,
+  Scale,
+  Sparkles,
+  Trash2,
+  Unplug,
+  Watch,
+} from "lucide-react";
 import { api, localIsoDate } from "../api";
 import type {
   ActivityLevel,
@@ -237,6 +247,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     } catch {
       // ignore clipboard errors on insecure contexts
     }
+  };
+
+  const formatLocalDateTime = (iso: string | null): string => {
+    if (!iso) return "Never";
+    const normalized = /[zZ]|[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`;
+    const d = new Date(normalized);
+    return Number.isNaN(d.getTime()) ? "Unknown" : d.toLocaleString();
   };
 
   const { targets } = profile;
@@ -584,7 +601,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
 
         <div className="rounded-2xl bg-slate-950/75 border border-slate-800 p-3.5 space-y-2 text-xs">
-          <div className="text-slate-400">Authorized Redirect URI (add to Google Cloud OAuth Client):</div>
+          <div className="text-slate-400">
+            Authorized Redirect URI (add to Google Cloud OAuth Client):
+          </div>
           <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-900 border border-slate-800 px-3 py-2">
             <code className="text-[11px] text-cyan-300 truncate font-mono">
               {googleHealth.redirect_uri}
@@ -594,19 +613,52 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               onClick={handleCopyRedirectUri}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] text-slate-200 flex-shrink-0 cursor-pointer"
             >
-              {copiedUri ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              {copiedUri ? (
+                <Check className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
               {copiedUri ? "Copied" : "Copy"}
             </button>
           </div>
           {!googleHealth.configured && (
             <p className="text-amber-300/90 leading-relaxed pt-1">
               Set <code className="font-mono">GOOGLE_HEALTH_CLIENT_ID</code> and{" "}
-              <code className="font-mono">GOOGLE_HEALTH_CLIENT_SECRET</code> in{" "}
-              <code className="font-mono">/srv/crunch/.env</code> and restart Crunch, then click{" "}
+              <code className="font-mono">GOOGLE_HEALTH_CLIENT_SECRET</code> in your{" "}
+              <code className="font-mono">.env</code> and restart Crunch, then click{" "}
               <strong>Connect Google Health</strong> below.
             </p>
           )}
         </div>
+
+        {googleHealth.connected && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div className="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2.5">
+              <div className="text-[11px] text-slate-400">Watch → Google</div>
+              <div className="font-semibold text-white mt-0.5">
+                {googleHealth.watch_last_synced_at
+                  ? formatLocalDateTime(googleHealth.watch_last_synced_at)
+                  : googleHealth.has_device_scope
+                  ? "No paired device reported"
+                  : "Reconnect to enable"}
+              </div>
+              {googleHealth.watch_device_name && (
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {googleHealth.watch_device_name}
+                  {googleHealth.watch_battery_level !== null
+                    ? ` • ${googleHealth.watch_battery_level}% battery`
+                    : ""}
+                </div>
+              )}
+            </div>
+            <div className="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2.5">
+              <div className="text-[11px] text-slate-400">Crunch Last Fetched</div>
+              <div className="font-semibold text-white mt-0.5">
+                {formatLocalDateTime(googleHealth.last_synced_at)}
+              </div>
+            </div>
+          </div>
+        )}
 
         {(ghError || googleHealth.last_sync_error) && (
           <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
@@ -626,6 +678,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 ${ghBusy ? "animate-spin" : ""}`} />
                 {ghBusy ? "Syncing..." : "Sync Last 7 Days"}
               </button>
+              {!googleHealth.has_device_scope && googleHealth.configured && (
+                <button
+                  type="button"
+                  disabled={ghBusy}
+                  onClick={handleConnectGoogleHealth}
+                  className="inline-flex items-center gap-1.5 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 px-4 py-2.5 text-xs font-semibold text-cyan-200 transition cursor-pointer disabled:opacity-60"
+                >
+                  <Watch className="w-3.5 h-3.5" />
+                  Reconnect for Watch Sync Time
+                </button>
+              )}
               <button
                 type="button"
                 disabled={ghBusy}
@@ -635,16 +698,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <Unplug className="w-3.5 h-3.5" />
                 Disconnect
               </button>
-              {googleHealth.last_synced_at && (
-                <span className="text-xs text-slate-400">
-                  Last synced:{" "}
-                  {new Date(
-                    /[zZ]|[+-]\d{2}:\d{2}$/.test(googleHealth.last_synced_at)
-                      ? googleHealth.last_synced_at
-                      : `${googleHealth.last_synced_at}Z`
-                  ).toLocaleString()}
-                </span>
-              )}
             </>
           ) : (
             <button

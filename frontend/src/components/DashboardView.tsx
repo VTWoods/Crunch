@@ -3,15 +3,19 @@ import {
   Camera,
   CheckCircle2,
   Circle,
+  Clock,
   Flame,
+  Pizza,
   Play,
   RotateCcw,
   Timer,
   Utensils,
   Calendar,
 } from "lucide-react";
+import { api } from "../api";
 import type { DashboardData, ScheduledWorkout, WeightEntry } from "../types";
 import { CalorieRing } from "./CalorieRing";
+import { FoodBreakdownSection } from "./FoodBreakdownSection";
 import { HealthMetricsCard } from "./HealthMetricsCard";
 import { WeightTrendCard } from "./WeightTrendCard";
 
@@ -33,6 +37,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [timerSec, setTimerSec] = useState<number>(0);
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [togglingCheatDay, setTogglingCheatDay] = useState<boolean>(false);
 
   useEffect(() => {
     if (!timerRunning || timerSec <= 0) {
@@ -51,6 +56,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const { daily_meals, today_schedule, profile, weekly_summary, history_7d } = data;
+
+  const handleToggleTodayCheatDay = async () => {
+    if (togglingCheatDay) return;
+    setTogglingCheatDay(true);
+    try {
+      await api.setCheatDay(data.today, !daily_meals.is_cheat_day);
+      await onRefresh();
+    } finally {
+      setTogglingCheatDay(false);
+    }
+  };
   const weekPct =
     weekly_summary.total_workouts > 0
       ? Math.round((weekly_summary.completed_workouts / weekly_summary.total_workouts) * 100)
@@ -118,14 +134,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Hi {profile.name}, let&apos;s hit your targets
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate("food")}
-          className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 hover:brightness-110 active:scale-[0.98] transition cursor-pointer"
-        >
-          <Camera className="w-4 h-4" />
-          Snap Food Photo
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={togglingCheatDay}
+            onClick={() => void handleToggleTodayCheatDay()}
+            className={`inline-flex items-center gap-2 rounded-2xl px-3.5 py-2.5 text-sm font-semibold border transition active:scale-[0.98] disabled:opacity-60 cursor-pointer ${
+              daily_meals.is_cheat_day
+                ? "bg-violet-500/20 border-violet-400/50 text-violet-200 hover:bg-violet-500/30 shadow-lg shadow-violet-500/15"
+                : "bg-slate-900/90 border-slate-700/90 text-slate-200 hover:bg-slate-800 hover:border-slate-600"
+            }`}
+          >
+            <Pizza className="w-4 h-4 text-violet-300" />
+            {daily_meals.is_cheat_day ? "Cheat Day On" : "Cheat Day"}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate("food")}
+            className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 hover:brightness-110 active:scale-[0.98] transition cursor-pointer"
+          >
+            <Camera className="w-4 h-4" />
+            Snap Food Photo
+          </button>
+        </div>
       </div>
 
       {!data.gemini_configured && (
@@ -146,6 +177,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
               {yesterdayLabel && (
                 <span className="text-xs text-slate-500">• {yesterdayLabel}</span>
+              )}
+              {yesterdayHistory.is_cheat_day && (
+                <span className="rounded-full bg-violet-500/20 border border-violet-400/35 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
+                  Cheat Day
+                </span>
               )}
             </div>
             {yesterdayDeficit !== null ? (
@@ -210,6 +246,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <CalorieRing
         consumed={daily_meals.total_calories}
         target={daily_meals.calorie_target}
+        isCheatDay={daily_meals.is_cheat_day}
         totalBurned={totalBurnedToday}
         projectedDailyBurn={projectedDailyBurn}
         burnFromWatch={burnFromWatch}
@@ -409,10 +446,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <h2 className="text-base font-semibold text-white flex items-center gap-2">
                 <Utensils className="w-4 h-4 text-emerald-400" />
                 Today&apos;s Meals
+                {daily_meals.is_cheat_day && (
+                  <span className="rounded-full bg-violet-500/20 border border-violet-400/35 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
+                    Cheat Day
+                  </span>
+                )}
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                {daily_meals.meals.length} logged • {daily_meals.total_calories.toLocaleString()}{" "}
-                kcal total
+                {daily_meals.is_cheat_day
+                  ? `Cheat day • ${daily_meals.total_calories.toLocaleString()} kcal budget counted${
+                      daily_meals.meals.length > 0
+                        ? ` (${daily_meals.meals.length} logged)`
+                        : ""
+                    }`
+                  : `${daily_meals.meals.length} logged • ${daily_meals.total_calories.toLocaleString()} kcal total`}
               </p>
             </div>
             <button
@@ -424,28 +471,64 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
+          {(daily_meals.pending_meals?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigate("food")}
+              className="w-full rounded-2xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/15 px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-amber-200">
+                <Clock className="w-3.5 h-3.5 text-amber-300 flex-shrink-0" />
+                {daily_meals.pending_meals.length} pending Gemini estimate
+                {daily_meals.pending_meals.length === 1 ? "" : "s"} waiting to review
+              </span>
+              <span className="text-xs font-semibold text-amber-300 flex-shrink-0">Review →</span>
+            </button>
+          )}
+
           {daily_meals.meals.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-700/80 p-6 text-center space-y-3">
-              <p className="text-sm text-slate-300 font-medium">No meals logged yet today</p>
-              <p className="text-xs text-slate-400">
-                Take a photo of your plate to estimate calories automatically, or add an entry
-                manually.
-              </p>
-              <button
-                type="button"
-                onClick={() => onNavigate("food")}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs font-semibold text-white transition cursor-pointer"
-              >
-                <Camera className="w-3.5 h-3.5 text-emerald-400" />
-                Estimate meal from photo
-              </button>
-            </div>
+            daily_meals.is_cheat_day ? (
+              <div className="rounded-2xl border border-dashed border-violet-500/40 bg-violet-500/10 p-6 text-center space-y-3">
+                <p className="text-sm text-violet-200 font-semibold flex items-center justify-center gap-1.5">
+                  <Pizza className="w-4 h-4 text-violet-300" />
+                  Cheat day active
+                </p>
+                <p className="text-xs text-slate-300">
+                  Counting your full {daily_meals.calorie_target.toLocaleString()} kcal daily
+                  allocation for today.
+                </p>
+                <button
+                  type="button"
+                  disabled={togglingCheatDay}
+                  onClick={() => void handleToggleTodayCheatDay()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-200 transition cursor-pointer disabled:opacity-60"
+                >
+                  Turn off cheat day
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed border-slate-700/80 p-6 text-center space-y-3">
+                <p className="text-sm text-slate-300 font-medium">No meals logged yet today</p>
+                <p className="text-xs text-slate-400">
+                  Take a photo of your plate to estimate calories automatically, or add an entry
+                  manually.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigate("food")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs font-semibold text-white transition cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 text-emerald-400" />
+                  Estimate meal from photo
+                </button>
+              </div>
+            )
           ) : (
             <ul className="space-y-2.5">
               {daily_meals.meals.map((meal) => (
                 <li
                   key={meal.id}
-                  className="flex items-center gap-3 rounded-2xl bg-slate-900/60 border border-slate-800/80 p-3"
+                  className="flex items-start gap-3 rounded-2xl bg-slate-900/60 border border-slate-800/80 p-3"
                 >
                   {meal.photo_url ? (
                     <img
@@ -469,6 +552,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {meal.meal_type} • P {Math.round(meal.protein_g)}g • C{" "}
                       {Math.round(meal.carbs_g)}g • F {Math.round(meal.fat_g)}g
                     </p>
+                    <FoodBreakdownSection items={meal.items} compact />
                   </div>
                 </li>
               ))}
@@ -514,17 +598,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   />
                   <div
                     className={`w-full rounded-t-lg transition-all ${
-                      day.calories_in === 0
+                      day.is_cheat_day
+                        ? "bg-violet-400/85"
+                        : day.calories_in === 0
                         ? "bg-slate-800"
                         : isOver
                         ? "bg-rose-400/80"
                         : "bg-emerald-400/85"
                     }`}
                     style={{ height: `${hPct}%` }}
-                    title={`${day.date}: ${day.calories_in} kcal eaten, ${day.calories_burned} kcal burned`}
+                    title={`${day.date}: ${day.calories_in} kcal ${
+                      day.is_cheat_day ? "(Cheat Day)" : "eaten"
+                    }, ${day.calories_burned} kcal burned`}
                   />
                 </div>
-                <span className="text-[10px] font-medium text-slate-400">{shortDay}</span>
+                <span
+                  className={`text-[10px] font-medium ${
+                    day.is_cheat_day ? "text-violet-300 font-semibold" : "text-slate-400"
+                  }`}
+                >
+                  {shortDay}
+                </span>
               </div>
             );
           })}

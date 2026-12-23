@@ -3,6 +3,7 @@ export type ActivityLevel = "sedentary" | "light" | "moderate" | "active" | "ver
 export type FitnessLevel = "beginner" | "intermediate" | "advanced";
 export type UnitSystem = "imperial" | "metric";
 export type MealType = "breakfast" | "lunch" | "dinner" | "snack";
+export type MealStatus = "logged" | "pending";
 export type DayIntensity = "rest" | "light" | "moderate" | "heavy";
 export type DayFocus = "balanced" | "cardio" | "strength" | "hiit" | "core" | "mobility";
 export type ExerciseCategory = "cardio" | "strength" | "core" | "hiit" | "mobility";
@@ -67,6 +68,7 @@ export interface AnalyzePhotoResponse {
   items: FoodItemEstimate[];
   photo_filename: string | null;
   photo_url: string | null;
+  pending_meal_id?: number | null;
 }
 
 export interface Meal {
@@ -83,17 +85,21 @@ export interface Meal {
   items: FoodItemEstimate[];
   photo_url: string | null;
   source: string;
+  status: MealStatus;
 }
 
 export interface DailyMealsResponse {
   date: string;
   calorie_target: number;
   total_calories: number;
+  logged_calories: number;
   remaining_calories: number;
+  is_cheat_day: boolean;
   total_protein_g: number;
   total_carbs_g: number;
   total_fat_g: number;
   meals: Meal[];
+  pending_meals: Meal[];
 }
 
 export interface Exercise {
@@ -176,6 +182,7 @@ export interface HistoryDay {
   calorie_target: number;
   workouts_completed: number;
   workouts_total: number;
+  is_cheat_day: boolean;
 }
 
 export interface DailyHealthMetric {
@@ -198,6 +205,10 @@ export interface GoogleHealthStatus {
   connected: boolean;
   redirect_uri: string;
   scopes: string[];
+  has_device_scope: boolean;
+  watch_device_name: string | null;
+  watch_last_synced_at: string | null;
+  watch_battery_level: number | null;
   last_synced_at: string | null;
   last_sync_error: string | null;
 }

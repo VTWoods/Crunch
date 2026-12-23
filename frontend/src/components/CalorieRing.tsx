@@ -4,6 +4,7 @@ import type { UnitSystem } from "../types";
 interface CalorieRingProps {
   consumed: number;
   target: number;
+  isCheatDay?: boolean;
   totalBurned: number;
   projectedDailyBurn: number;
   burnFromWatch: boolean;
@@ -24,6 +25,7 @@ const KCAL_PER_KG = 7700;
 export const CalorieRing: React.FC<CalorieRingProps> = ({
   consumed,
   target,
+  isCheatDay = false,
   totalBurned,
   projectedDailyBurn,
   burnFromWatch,
@@ -66,7 +68,13 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - clamped);
 
-  const ringColor = over ? "#fb7185" : ratio > 0.88 ? "#fbbf24" : "#34d399";
+  const ringColor = isCheatDay
+    ? "#a78bfa"
+    : over
+    ? "#fb7185"
+    : ratio > 0.88
+    ? "#fbbf24"
+    : "#34d399";
 
   const macros = [
     { label: "Protein", value: protein, max: proteinTarget, bar: "bg-emerald-400" },
@@ -100,17 +108,23 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-          <span className="text-xs uppercase tracking-wider text-slate-400 font-medium">
-            {over ? "Over Budget" : "Remaining"}
+          <span
+            className={`text-xs uppercase tracking-wider font-medium ${
+              isCheatDay ? "text-violet-300" : "text-slate-400"
+            }`}
+          >
+            {isCheatDay ? "Cheat Day" : over ? "Over Budget" : "Remaining"}
           </span>
           <span
             className={`text-3xl font-bold tracking-tight mt-0.5 ${
-              over ? "text-rose-400" : "text-white"
+              isCheatDay ? "text-violet-200" : over ? "text-rose-400" : "text-white"
             }`}
           >
             {Math.abs(remaining).toLocaleString()}
           </span>
-          <span className="text-xs text-slate-400 mt-0.5">kcal</span>
+          <span className="text-xs text-slate-400 mt-0.5">
+            {isCheatDay ? "full budget" : "kcal"}
+          </span>
         </div>
       </div>
 
@@ -123,8 +137,14 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
             </div>
           </div>
           <div className="rounded-2xl bg-slate-900/70 border border-slate-800/80 px-3 py-2.5">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400">Eaten</div>
-            <div className="text-base font-semibold text-emerald-300 mt-0.5">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400">
+              Eaten {isCheatDay ? "(Cheat)" : ""}
+            </div>
+            <div
+              className={`text-base font-semibold mt-0.5 ${
+                isCheatDay ? "text-violet-300" : "text-emerald-300"
+              }`}
+            >
               {consumed.toLocaleString()}
             </div>
           </div>
@@ -173,14 +193,26 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
               <div className="flex-1 h-2 rounded-full bg-slate-800/90 overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all duration-500 ${
-                    inDeficit ? "bg-emerald-400" : "bg-rose-400"
+                    isCheatDay
+                      ? inDeficit
+                        ? "bg-violet-400"
+                        : "bg-rose-400"
+                      : inDeficit
+                      ? "bg-emerald-400"
+                      : "bg-rose-400"
                   }`}
                   style={{ width: `${eatenBarPct}%` }}
                 />
               </div>
               <span
                 className={`w-14 text-right font-semibold ${
-                  inDeficit ? "text-emerald-300" : "text-rose-300"
+                  isCheatDay
+                    ? inDeficit
+                      ? "text-violet-300"
+                      : "text-rose-300"
+                    : inDeficit
+                    ? "text-emerald-300"
+                    : "text-rose-300"
                 }`}
               >
                 {consumed.toLocaleString()}
@@ -189,7 +221,9 @@ export const CalorieRing: React.FC<CalorieRingProps> = ({
           </div>
 
           <div className="text-[11px] text-slate-400">
-            {inDeficit
+            {isCheatDay
+              ? `Cheat day active — counting your full ${target.toLocaleString()} kcal daily budget as eaten (full-day burn est. ~${projectedDailyBurn.toLocaleString()} kcal).`
+              : inDeficit
               ? `You've burned ${Math.abs(netBalance).toLocaleString()} more kcal than you've eaten so far today (full-day est. ~${projectedDailyBurn.toLocaleString()} kcal).`
               : `You've eaten ${netBalance.toLocaleString()} kcal more than burned so far (full-day est. ~${projectedDailyBurn.toLocaleString()} kcal).`}
           </div>

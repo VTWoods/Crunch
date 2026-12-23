@@ -85,7 +85,18 @@ class MealLog(Base):
     portion_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     items_json: Mapped[str] = mapped_column(Text, default="[]")
     photo_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    source: Mapped[str] = mapped_column(String(24), default="manual")  # photo, manual
+    source: Mapped[str] = mapped_column(String(24), default="manual")  # photo, text, manual
+    status: Mapped[str] = mapped_column(String(16), default="logged", index=True)  # logged, pending
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class CheatDay(Base):
+    __tablename__ = "cheat_days"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    cheat_date: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
@@ -187,6 +198,9 @@ class GoogleHealthConnection(Base):
     refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     scopes: Mapped[str] = mapped_column(Text, default="")
+    watch_device_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    watch_last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    watch_battery_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
     connected_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
