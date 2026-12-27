@@ -80,6 +80,7 @@ from .services.google_health import (
     exchange_code_for_tokens,
     has_device_scope,
     is_google_health_configured,
+    needs_reauth,
     save_connection_tokens,
     sync_google_health,
 )
@@ -454,6 +455,7 @@ def _build_google_health_status(
     return GoogleHealthStatusResponse(
         configured=is_google_health_configured(),
         connected=conn is not None,
+        needs_reauth=needs_reauth(conn),
         redirect_uri=_resolve_google_redirect_uri(request),
         scopes=scopes,
         has_device_scope=has_device_scope(conn),
@@ -486,6 +488,8 @@ def _run_scheduled_google_health_sync(interval_min: int) -> int:
         connections = list(db.scalars(select(GoogleHealthConnection)).all())
         now = datetime.now(UTC)
         for conn in connections:
+            if needs_reauth(conn):
+                continue
             last = conn.last_synced_at
             if last is not None and last.tzinfo is None:
                 last = last.replace(tzinfo=UTC)
@@ -498,6 +502,17 @@ def _run_scheduled_google_health_sync(interval_min: int) -> int:
             try:
                 sync_google_health(db, conn.user_id, days=2)
                 synced_users += 1
+            except HTTPException as exc:
+                if exc.status_code == 401:
+                    logger.warning(
+                        "Scheduled Google Health sync paused for user_id=%s: %s",
+                        conn.user_id,
+                        exc.detail,
+                    )
+                else:
+                    logger.exception(
+                        "Scheduled Google Health sync failed for user_id=%s", conn.user_id
+                    )
             except Exception:
                 logger.exception(
                     "Scheduled Google Health sync failed for user_id=%s", conn.user_id

@@ -32,8 +32,17 @@ GOOGLE_HEALTH_SCOPES = [
     GOOGLE_HEALTH_SETTINGS_SCOPE,
 ]
 
+REAUTH_REQUIRED_DETAIL = (
+    "Google Health authorization expired or was revoked. "
+    "Please reconnect Google Health to resume watch syncing."
+)
+
 # Short-lived in-memory CSRF state store (state -> (expires_at, redirect_uri, user_id))
 _PENDING_STATES: dict[str, tuple[datetime, str, int]] = {}
+
+
+class GoogleHealthReauthRequiredError(Exception):
+    """Raised when Google rejects the stored OAuth grant (e.g. invalid_grant)."""
 
 
 def is_google_health_configured() -> bool:
@@ -44,6 +53,21 @@ def has_device_scope(conn: GoogleHealthConnection | None) -> bool:
     if conn is None or not conn.scopes:
         return False
     return GOOGLE_HEALTH_SETTINGS_SCOPE in conn.scopes.split()
+
+
+def needs_reauth(conn: GoogleHealthConnection | None) -> bool:
+    if conn is None:
+        return False
+    if conn.refresh_token:
+        return False
+    if not conn.access_token:
+        return True
+    exp = conn.token_expires_at
+    if exp is None:
+        return True
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=UTC)
+    return exp <= datetime.now(UTC) + timedelta(seconds=30)
 
 
 def create_oauth_state(redirect_uri: str, user_id: int) -> str:
@@ -84,7 +108,10 @@ def build_auth_url(redirect_uri: str, user_id: int) -> tuple[str, str]:
         "scope": " ".join(GOOGLE_HEALTH_SCOPES),
         "access_type": "offline",
         "prompt": "consent",
-        "include_granted_scopes": "true",
+        # Google Health API rejects tokens that include non-Health OAuth scopes
+        # (DISALLOWED_OAUTH_SCOPES), so never merge previously granted scopes from
+        # other OAuth clients sharing the same Google Cloud project.
+        "include_granted_scopes": "false",
         "state": state,
     }
     return f"{GOOGLE_AUTH_URL}?{urlencode(params)}", state
@@ -110,6 +137,87 @@ def exchange_code_for_tokens(code: str, redirect_uri: str) -> dict[str, Any]:
     return res.json()
 
 
+def _extract_google_api_error_message(res: Any) -> str:
+    try:
+        payload = res.json()
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict):
+                msg = err.get("message")
+                status = err.get("status")
+                detail_parts: list[str] = []
+                details = err.get("details")
+                if isinstance(details, list):
+                    for item in details:
+                        if not isinstance(item, dict):
+                            continue
+                        reason = item.get("reason")
+                        meta = item.get("metadata")
+                        if reason:
+                            detail_parts.append(str(reason))
+                        if isinstance(meta, dict) and meta:
+                            meta_str = ", ".join(f"{k}={v}" for k, v in meta.items())
+                            detail_parts.append(f"({meta_str})")
+                base = f"{status}: {msg}" if (msg and status) else (str(msg) if msg else "")
+                if detail_parts:
+                    extra = " ".join(detail_parts)
+                    return f"{base} [{extra}]" if base else extra
+                if base:
+                    return base
+            elif isinstance(err, str):
+                desc = payload.get("error_description")
+                return f"{err}: {desc}" if desc else err
+    except Exception:
+        pass
+    return str(getattr(res, "text", "") or "").strip()[:240]
+
+
+def _format_google_403_warning(
+    label: str, res: Any, required_scope: str, granted_scopes: set[str]
+) -> str:
+    api_msg = _extract_google_api_error_message(res)
+    lower_msg = api_msg.lower()
+    if (
+        (granted_scopes and required_scope not in granted_scopes)
+        or "insufficient authentication scopes" in lower_msg
+        or "access_token_scope_insufficient" in lower_msg
+    ):
+        return (
+            f"{label} permission not granted — click Reconnect and check all permissions "
+            f"(Select all) on the Google consent screen."
+        )
+    if "disallowed oauth scope" in lower_msg or "disallowed_oauth_scopes" in lower_msg:
+        non_health = sorted(
+            s for s in granted_scopes if not s.startswith("https://www.googleapis.com/auth/googlehealth.")
+        )
+        if non_health:
+            return (
+                f"{label} blocked (403): token contains non-Health scope(s) "
+                f"({', '.join(non_health)}). Click Reconnect to request Health-only scopes."
+            )
+    if api_msg:
+        return f"{label} permission denied (403): {api_msg}"
+    return f"{label} permission not granted."
+
+
+def _is_invalid_grant_response(res: Any) -> bool:
+    try:
+        payload = res.json()
+        if isinstance(payload, dict) and str(payload.get("error", "")).lower() == "invalid_grant":
+            return True
+    except Exception:
+        pass
+    return "invalid_grant" in str(getattr(res, "text", "") or "").lower()
+
+
+def _mark_reauth_required(db: Session, conn: GoogleHealthConnection) -> None:
+    conn.access_token = ""
+    conn.refresh_token = None
+    conn.token_expires_at = None
+    conn.last_sync_error = REAUTH_REQUIRED_DETAIL
+    db.commit()
+
+
 def refresh_access_token(refresh_token: str) -> dict[str, Any]:
     with httpx.Client(timeout=20.0) as client:
         res = client.post(
@@ -122,6 +230,8 @@ def refresh_access_token(refresh_token: str) -> dict[str, Any]:
             },
         )
     if res.status_code != 200:
+        if _is_invalid_grant_response(res):
+            raise GoogleHealthReauthRequiredError(REAUTH_REQUIRED_DETAIL)
         raise HTTPException(
             status_code=502,
             detail=f"Google OAuth token refresh failed ({res.status_code}): {res.text[:300]}",
@@ -142,7 +252,7 @@ def save_connection_tokens(
             access_token=token_data["access_token"],
             refresh_token=token_data.get("refresh_token"),
             token_expires_at=expires_at,
-            scopes=token_data.get("scope", " ".join(GOOGLE_HEALTH_SCOPES)),
+            scopes=str(token_data["scope"] or "") if "scope" in token_data else " ".join(GOOGLE_HEALTH_SCOPES),
             connected_at=datetime.now(UTC),
             last_sync_error=None,
         )
@@ -152,8 +262,8 @@ def save_connection_tokens(
         if token_data.get("refresh_token"):
             conn.refresh_token = token_data["refresh_token"]
         conn.token_expires_at = expires_at
-        if token_data.get("scope"):
-            conn.scopes = token_data["scope"]
+        if "scope" in token_data:
+            conn.scopes = str(token_data["scope"] or "")
         conn.last_sync_error = None
 
     db.commit()
@@ -161,22 +271,40 @@ def save_connection_tokens(
     return conn
 
 
-def _ensure_valid_access_token(db: Session, conn: GoogleHealthConnection) -> str:
+def _ensure_valid_access_token(
+    db: Session, conn: GoogleHealthConnection, *, force_refresh: bool = False
+) -> str:
     now = datetime.now(UTC)
     exp = conn.token_expires_at
     if exp is not None and exp.tzinfo is None:
         exp = exp.replace(tzinfo=UTC)
 
-    if exp is not None and exp > now + timedelta(seconds=30):
+    if (
+        not force_refresh
+        and conn.access_token
+        and exp is not None
+        and exp > now + timedelta(seconds=30)
+    ):
         return conn.access_token
 
     if not conn.refresh_token:
-        raise HTTPException(
-            status_code=401,
-            detail="Google Health access token expired and no refresh token is stored. Please reconnect.",
-        )
+        _mark_reauth_required(db, conn)
+        raise HTTPException(status_code=401, detail=REAUTH_REQUIRED_DETAIL)
 
-    token_data = refresh_access_token(conn.refresh_token)
+    try:
+        token_data = refresh_access_token(conn.refresh_token)
+    except GoogleHealthReauthRequiredError as exc:
+        _mark_reauth_required(db, conn)
+        raise HTTPException(status_code=401, detail=REAUTH_REQUIRED_DETAIL) from exc
+    except httpx.HTTPError as exc:
+        conn.last_sync_error = f"Network error refreshing Google Health token: {exc}"
+        db.commit()
+        raise HTTPException(status_code=502, detail=conn.last_sync_error) from exc
+    except HTTPException as exc:
+        conn.last_sync_error = str(exc.detail)
+        db.commit()
+        raise
+
     save_connection_tokens(db, conn.user_id, token_data)
     return conn.access_token
 
@@ -479,10 +607,28 @@ def sync_google_health(
                 headers=headers,
                 json=rollup_body,
             )
+            if steps_res.status_code == 401:
+                access_token = _ensure_valid_access_token(db, conn, force_refresh=True)
+                headers["Authorization"] = f"Bearer {access_token}"
+                steps_res = client.post(
+                    f"{HEALTH_API_BASE}/users/me/dataTypes/steps/dataPoints:dailyRollUp",
+                    headers=headers,
+                    json=rollup_body,
+                )
+                if steps_res.status_code == 401:
+                    _mark_reauth_required(db, conn)
+                    raise HTTPException(status_code=401, detail=REAUTH_REQUIRED_DETAIL)
+
+            granted_scopes = set((conn.scopes or "").split())
+
             if steps_res.status_code == 200:
                 steps_by_date = _parse_steps_rollup(steps_res.json())
             elif steps_res.status_code == 403:
-                warnings.append("Steps permission not granted.")
+                warnings.append(
+                    _format_google_403_warning(
+                        "Steps", steps_res, GOOGLE_HEALTH_ACTIVITY_SCOPE, granted_scopes
+                    )
+                )
             else:
                 warnings.append(f"Steps API returned {steps_res.status_code}: {steps_res.text[:160]}")
 
@@ -492,10 +638,17 @@ def sync_google_health(
                 headers=headers,
                 json=rollup_body,
             )
+            if hr_res.status_code == 401:
+                _mark_reauth_required(db, conn)
+                raise HTTPException(status_code=401, detail=REAUTH_REQUIRED_DETAIL)
             if hr_res.status_code == 200:
                 hr_by_date = _parse_heart_rate_rollup(hr_res.json())
             elif hr_res.status_code == 403:
-                warnings.append("Heart rate permission not granted.")
+                warnings.append(
+                    _format_google_403_warning(
+                        "Heart rate", hr_res, GOOGLE_HEALTH_METRICS_SCOPE, granted_scopes
+                    )
+                )
             else:
                 warnings.append(f"Heart rate API returned {hr_res.status_code}: {hr_res.text[:160]}")
 

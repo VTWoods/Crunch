@@ -101,6 +101,7 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
   onOpenSettings,
 }) => {
   const [syncing, setSyncing] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [returnBanner, setReturnBanner] = useState<string | null>(null);
   const [awaitingFitbit, setAwaitingFitbit] = useState<boolean>(
@@ -160,6 +161,7 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not sync Google Health.");
+        void onSynced().catch(() => {});
       } finally {
         syncingRef.current = false;
         setSyncing(false);
@@ -168,9 +170,21 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
     [onSynced]
   );
 
+  const handleReconnect = async () => {
+    setReconnecting(true);
+    setError(null);
+    try {
+      const { auth_url } = await api.getGoogleHealthAuthUrl();
+      window.location.href = auth_url;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start Google Health sign-in.");
+      setReconnecting(false);
+    }
+  };
+
   // Auto-sync when returning to Crunch after launching Fitbit (including across PWA reloads)
   useEffect(() => {
-    if (!status.connected) return;
+    if (!status.connected || status.needs_reauth) return;
 
     const maybeTriggerReturnSync = () => {
       if (document.visibilityState !== "visible") return;
@@ -245,6 +259,7 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
       : null;
   const watchLooksStale =
     status.connected &&
+    !status.needs_reauth &&
     ((watchAgeMin !== null && watchAgeMin >= WATCH_STALE_MINUTES) ||
       (watchLagBehindFetchMin !== null && watchLagBehindFetchMin >= 15));
 
@@ -257,6 +272,11 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
               <Watch className="w-4 h-4 text-cyan-400" />
               Watch Activity
             </h2>
+            {status.connected && status.needs_reauth && (
+              <span className="rounded-full bg-amber-500/20 border border-amber-500/35 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                Reconnect required
+              </span>
+            )}
             {status.connected && status.watch_device_name && (
               <span className="rounded-full bg-slate-800/90 border border-slate-700/80 px-2 py-0.5 text-[11px] text-slate-300 inline-flex items-center gap-1">
                 {status.watch_device_name}
@@ -299,7 +319,17 @@ export const HealthMetricsCard: React.FC<HealthMetricsCardProps> = ({
           )}
         </div>
 
-        {status.connected ? (
+        {status.connected && status.needs_reauth ? (
+          <button
+            type="button"
+            disabled={reconnecting || !status.configured}
+            onClick={() => void handleReconnect()}
+            className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:brightness-110 transition cursor-pointer disabled:opacity-60"
+          >
+            <Watch className="w-3.5 h-3.5" />
+            {reconnecting ? "Redirecting..." : "Reconnect Google Health"}
+          </button>
+        ) : status.connected ? (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

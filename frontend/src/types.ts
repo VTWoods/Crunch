@@ -203,6 +203,7 @@ export interface DailyHealthMetric {
 export interface GoogleHealthStatus {
   configured: boolean;
   connected: boolean;
+  needs_reauth: boolean;
   redirect_uri: string;
   scopes: string[];
   has_device_scope: boolean;

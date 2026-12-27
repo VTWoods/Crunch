@@ -38,6 +38,7 @@ from .google_health import (
     estimate_daily_burn,
     has_device_scope,
     is_google_health_configured,
+    needs_reauth,
     sync_google_health,
 )
 from .mcp_auth import (
@@ -508,6 +509,7 @@ def _serialize_google_health_status(db: Session, user_id: int) -> dict[str, Any]
     return {
         "configured": is_google_health_configured(),
         "connected": conn is not None,
+        "needs_reauth": needs_reauth(conn),
         "has_device_scope": has_device_scope(conn),
         "watch_device_name": conn.watch_device_name if conn else None,
         "watch_last_synced_at": _utc_iso(conn.watch_last_synced_at) if conn else None,

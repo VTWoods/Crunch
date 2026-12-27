@@ -87,7 +87,9 @@ When upgrading an existing single-user database, the first authenticated OAuth u
 ## Google Health API Setup (Steps & Heart Rate)
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project and enable **Google Health API** (`health.googleapis.com`).
-2. Configure **OAuth consent screen** as **External** in **Testing** mode and add your Google account under **Test users** (personal-use testing avoids public app verification).
+2. Configure **Google Auth Platform → Audience** (formerly *OAuth consent screen*) as **External**:
+   - **Recommended for long-lived personal sync:** Click **Publish app** (**In production**). You do not need to submit for Google verification for personal use (under the 100-user unverified cap); you will see a one-time *"Google hasn't verified this app"* screen where you choose **Advanced → Go to Crunch (unsafe)**. Refresh tokens issued in **In production** mode do not expire after 7 days.
+   - **Testing mode note:** If you leave the app in **Testing** mode (with your account under **Test users**), Google automatically expires OAuth refresh tokens every **7 days**, requiring you to click **Reconnect Google Health** weekly.
 3. Create an **OAuth client ID** of type **Web application** and add your authorized redirect URI (shown with a one-click Copy button in Crunch **Settings**), e.g.:
    `https://<your-domain>/api/google-health/callback`
 4. Add `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET` to your `.env` file, restart the container, and click **Connect Google Health** in **Settings**.

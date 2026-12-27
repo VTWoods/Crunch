@@ -307,6 +307,7 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
         auth_url = auth_res.json()["auth_url"]
         assert "accounts.google.com/o/oauth2/v2/auth" in auth_url
         assert "googlehealth.activity_and_fitness.readonly" in auth_url
+        assert "include_granted_scopes=false" in auth_url
 
         # Extract state from auth_url and simulate OAuth callback + sync
         state = auth_url.split("state=")[1].split("&")[0]
@@ -444,6 +445,89 @@ def test_google_health_oauth_and_sync(client: TestClient) -> None:
         disc = client.delete("/api/google-health/disconnect")
         assert disc.status_code == 200
         assert client.get("/api/google-health/status").json()["connected"] is False
+    finally:
+        settings.google_health_client_id = orig_id
+        settings.google_health_client_secret = orig_secret
+
+
+def test_google_health_invalid_grant_marks_needs_reauth(client: TestClient) -> None:
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import patch
+
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.main import _run_scheduled_google_health_sync
+    from app.models import GoogleHealthConnection
+    from app.services import google_health as gh_mod
+
+    orig_id = settings.google_health_client_id
+    orig_secret = settings.google_health_client_secret
+    settings.google_health_client_id = "test-client-id"
+    settings.google_health_client_secret = "test-client-secret"
+
+    try:
+        # Ensure user exists and seed an expired access token with a revoked refresh token
+        client.get("/api/dashboard")
+        with SessionLocal() as db:
+            conn = GoogleHealthConnection(
+                user_id=1,
+                access_token="ya29.expired",
+                refresh_token="1//revoked-refresh",
+                token_expires_at=datetime.now(UTC) - timedelta(hours=1),
+                scopes=" ".join(gh_mod.GOOGLE_HEALTH_SCOPES),
+                watch_device_name="Pixel Watch 3",
+                connected_at=datetime.now(UTC) - timedelta(days=8),
+                last_synced_at=datetime.now(UTC) - timedelta(hours=2),
+            )
+            db.merge(conn)
+            db.commit()
+
+        class _InvalidGrantResponse:
+            status_code = 400
+            text = '{"error": "invalid_grant", "error_description": "Token has been expired or revoked."}'
+
+            def json(self) -> dict:
+                return {
+                    "error": "invalid_grant",
+                    "error_description": "Token has been expired or revoked.",
+                }
+
+        token_calls = {"count": 0}
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url: str, **kwargs):
+                if "oauth2.googleapis.com/token" in url:
+                    token_calls["count"] += 1
+                    return _InvalidGrantResponse()
+                raise AssertionError(f"Unexpected POST {url}")
+
+        with patch("app.services.google_health.httpx.Client", _FakeClient):
+            res = client.post("/api/google-health/sync", params={"days": 7})
+            assert res.status_code == 401
+            assert "expired or was revoked" in res.json()["detail"].lower()
+
+            status = client.get("/api/google-health/status").json()
+            assert status["connected"] is True
+            assert status["needs_reauth"] is True
+            assert status["watch_device_name"] == "Pixel Watch 3"
+            assert "reconnect" in (status["last_sync_error"] or "").lower()
+
+            # Scheduled sync should skip connections that already need reauth
+            prev_calls = token_calls["count"]
+            synced = _run_scheduled_google_health_sync(interval_min=60)
+            assert synced == 0
+            assert token_calls["count"] == prev_calls
+
+        client.delete("/api/google-health/disconnect")
     finally:
         settings.google_health_client_id = orig_id
         settings.google_health_client_secret = orig_secret

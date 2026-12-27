@@ -337,6 +337,7 @@ class DailyHealthMetricUpsert(BaseModel):
 class GoogleHealthStatusResponse(BaseModel):
     configured: bool
     connected: bool
+    needs_reauth: bool = False
     redirect_uri: str
     scopes: list[str]
     has_device_scope: bool = False

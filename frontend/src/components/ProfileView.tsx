@@ -221,6 +221,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       await onRefresh();
     } catch (err) {
       setGhError(err instanceof Error ? err.message : "Sync failed.");
+      await onRefresh().catch(() => {});
     } finally {
       setGhBusy(false);
     }
@@ -585,14 +586,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
           <span
             className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
-              googleHealth.connected
+              googleHealth.connected && googleHealth.needs_reauth
+                ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                : googleHealth.connected
                 ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
                 : googleHealth.configured
                 ? "bg-sky-500/20 text-sky-300 border border-sky-500/30"
                 : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
             }`}
           >
-            {googleHealth.connected
+            {googleHealth.connected && googleHealth.needs_reauth
+              ? "Reconnect required"
+              : googleHealth.connected
               ? "Connected"
               : googleHealth.configured
               ? "Ready to connect"
@@ -669,25 +674,41 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           {googleHealth.connected ? (
             <>
-              <button
-                type="button"
-                disabled={ghBusy}
-                onClick={handleSyncGoogleHealth}
-                className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-400 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:brightness-110 transition cursor-pointer disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${ghBusy ? "animate-spin" : ""}`} />
-                {ghBusy ? "Syncing..." : "Sync Last 7 Days"}
-              </button>
-              {!googleHealth.has_device_scope && googleHealth.configured && (
+              {googleHealth.needs_reauth ? (
                 <button
                   type="button"
-                  disabled={ghBusy}
+                  disabled={ghBusy || !googleHealth.configured}
                   onClick={handleConnectGoogleHealth}
-                  className="inline-flex items-center gap-1.5 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 px-4 py-2.5 text-xs font-semibold text-cyan-200 transition cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-amber-500/15 hover:brightness-110 disabled:opacity-45 transition cursor-pointer"
                 >
-                  <Watch className="w-3.5 h-3.5" />
-                  Reconnect for Watch Sync Time
+                  <Watch className="w-4 h-4" />
+                  {ghBusy ? "Redirecting to Google..." : "Reconnect Google Health"}
                 </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={ghBusy}
+                    onClick={handleSyncGoogleHealth}
+                    className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-400 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:brightness-110 transition cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${ghBusy ? "animate-spin" : ""}`} />
+                    {ghBusy ? "Syncing..." : "Sync Last 7 Days"}
+                  </button>
+                  {googleHealth.configured && (
+                    <button
+                      type="button"
+                      disabled={ghBusy}
+                      onClick={handleConnectGoogleHealth}
+                      className="inline-flex items-center gap-1.5 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 px-4 py-2.5 text-xs font-semibold text-cyan-200 transition cursor-pointer disabled:opacity-60"
+                    >
+                      <Watch className="w-3.5 h-3.5" />
+                      {!googleHealth.has_device_scope
+                        ? "Reconnect for Watch Sync Time"
+                        : "Reconnect"}
+                    </button>
+                  )}
+                </>
               )}
               <button
                 type="button"
